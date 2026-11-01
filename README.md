@@ -1,0 +1,63 @@
+# Bingo
+
+A small self-hosted bingo caller: one admin draws numbers, players get a 5x5 ticket and daub only numbers that have been called.
+
+## Run with Docker
+
+```sh
+cp .env.example .env
+# edit .env and set ADMIN_PASSWORD and PLAYER_PASSWORD
+docker compose up --build -d
+```
+
+- Players: <http://localhost:3000>
+- Admin: <http://localhost:3000/admin>
+- Reset to a new game: <http://localhost:3000/admin/reset> (admin login required)
+
+Game state is written to `/data/state.json` inside the `bingo-data` volume, so restarts resume the same game. A game is finished once every enabled prize category has a confirmed winner; call next is then blocked until reset.
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ADMIN_PASSWORD` | required | Admin UI password. |
+| `PLAYER_PASSWORD` | required | Shared password players use to view their tickets. |
+| `SESSION_SECRET` | generated | Optional cookie-signing secret. If unset, one is generated and stored next to the game state. |
+| `TICKETS_PER_PLAYER` | `1` | Tickets issued per player (1-6), applied to new players and on reset. |
+| `PORT` | `3000` | HTTP port. |
+| `DATA_DIR` | `data` | Directory for `state.json` (Docker image sets `/data`). |
+| `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy so `X-Forwarded-For` is used for the player's IP. |
+| `COOKIE_SECURE` | `false` | Set `true` when served over HTTPS. |
+
+## Production deployment
+
+The public site is <https://bingo.localhost:5151>. Caddy on the edge terminates TLS and forwards plain HTTP to this instance on its internal port; the app itself never sees the public port and builds no absolute URLs, so no hostname configuration is needed. The URL only affects cookies and client-IP handling.
+
+Copy `.env.production.example` to `.env` on the server and fill in the passwords. It sets:
+
+```sh
+TRUST_PROXY=true   # take the player IP from X-Forwarded-For instead of Caddy's address
+COOKIE_SECURE=true # mark session cookies Secure; they are only sent over HTTPS
+```
+
+Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app believe `X-Forwarded-For`, so an instance exposed directly lets clients spoof their IP: publish the port only on the interface Caddy dials, or share a Docker network with it.
+
+## Game rules
+
+- Numbers are drawn from 1-75. Columns are B (1-15), I (16-30), N (31-45), G (46-60), O (61-75). The center square is FREE.
+- Categories: Quick 5 / Jaldi 5 (any 5 marked), Row, Column, Full House. Each enabled category has one winner.
+- Players daub called numbers on their own ticket and claim a prize. The admin sees claims in order and marks the first caller.
+- Admin undo removes the last called number and any daubs of it; winners that no longer qualify are revoked. Clearing a winner lets the admin pick again.
+- Tickets are tied to the browser session cookie plus the client IP. Clearing cookies or using a different browser creates a new player with new tickets.
+
+## Local development
+
+```sh
+PLAYER_PASSWORD=pp ADMIN_PASSWORD=aa DATA_DIR=./data cargo run
+```
+
+Then open <http://localhost:3000> and <http://localhost:3000/admin>.
+
+```sh
+cargo test
+```

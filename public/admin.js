@@ -1,0 +1,297 @@
+(() => {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+  const CATEGORIES = [
+    { key: 'jaldi5', label: 'Quick 5 (Jaldi 5)' },
+    { key: 'row', label: 'Row' },
+    { key: 'column', label: 'Column' },
+    { key: 'fullhouse', label: 'Full House' },
+  ];
+  const GROUPS = [
+    { letter: 'B', lo: 1 },
+    { letter: 'I', lo: 16 },
+    { letter: 'N', lo: 31 },
+    { letter: 'G', lo: 46 },
+    { letter: 'O', lo: 61 },
+  ];
+  const LABELS = Object.fromEntries(CATEGORIES.map((category) => [category.key, category.label]));
+
+  let state = null;
+  let pollTimer = null;
+  let lastSpoken = null;
+  let toastTimer = null;
+  let catDirty = false;
+
+  const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[ch]));
+
+  async function api(path, options = {}) {
+    const response = await fetch(path, {
+      headers: { 'content-type': 'application/json' },
+      ...options,
+    });
+    let data = {};
+    try {
+      data = await response.json();
+    } catch (_) {
+      // Non-JSON error page; use the status text below.
+    }
+    if (!response.ok) {
+      const error = new Error(data.error || response.statusText || 'Request failed');
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  }
+
+  function toast(message) {
+    const element = $('toast');
+    element.textContent = message;
+    element.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { element.hidden = true; }, 3500);
+  }
+
+  function speak(text) {
+    if (!('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+    } catch (_) {
+      // Speech is a nicety; rendering still works without it.
+    }
+  }
+
+  function fmtTime(ms) {
+    return new Date(ms).toLocaleTimeString();
+  }
+
+  function showLogin() {
+    $('admin-login').hidden = false;
+    $('admin-app').hidden = true;
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function showApp() {
+    $('admin-login').hidden = true;
+    $('admin-app').hidden = false;
+  }
+
+  function renderBoard() {
+    const called = new Set(state.game.called.map((call) => call.n));
+    const last = state.game.lastCall;
+    $('board').innerHTML = GROUPS.map((group) => {
+      let cells = '';
+      for (let n = group.lo; n < group.lo + 15; n += 1) {
+        const classes = ['board-number'];
+        if (called.has(n)) classes.push('called');
+        if (last && last.n === n) classes.push('last');
+        cells += `<div class="${classes.join(' ')}">${n}</div>`;
+      }
+      return `<div class="board-col"><div class="board-letter">${group.letter}</div>${cells}</div>`;
+    }).join('');
+  }
+
+  function renderCategories() {
+    if (catDirty) return;
+    for (const category of CATEGORIES) {
+      $(`cat-${category.key}`).checked = state.settings.categories[category.key];
+    }
+  }
+
+  function renderClaims() {
+    const earliestPending = {};
+    for (const claim of state.claims) {
+      if (claim.status === 'pending' && !(claim.category in earliestPending)) {
+        earliestPending[claim.category] = claim.id;
+      }
+    }
+
+    if (state.claims.length === 0) {
+      $('claims').innerHTML = '<p class="muted">No claims yet.</p>';
+      return;
+    }
+
+    $('claims').innerHTML = state.claims.map((claim) => {
+      const winner = state.winners[claim.category];
+      let action = '';
+      if (claim.status === 'pending' && !winner) {
+        action = `<button type="button" class="small" data-claim="${esc(claim.id)}">Mark as first caller</button>`;
+      } else if (claim.status === 'winner') {
+        action = `<button type="button" class="small ghost" data-clear="${esc(claim.category)}">Clear winner</button>`;
+      }
+      const badge = earliestPending[claim.category] === claim.id
+        ? '<span class="badge">First caller</span>'
+        : '';
+      const reason = claim.reason ? `<span class="muted">${esc(claim.reason)}</span>` : '';
+      return `<div class="claim-row"><span class="muted">${fmtTime(claim.at)}</span><strong>${esc(claim.playerId)}</strong><span>${esc(LABELS[claim.category] || claim.category)}</span><span class="status ${claim.status}">${claim.status}</span>${badge}${reason}${action}</div>`;
+    }).join('');
+  }
+
+  function renderWinners() {
+    $('winners').innerHTML = CATEGORIES.map((category) => {
+      const winner = state.winners[category.key];
+      const disabled = !state.settings.categories[category.key];
+      const suffix = disabled ? ' <span class="muted">(disabled)</span>' : '';
+      if (!winner) {
+        return `<li>${esc(LABELS[category.key])}${suffix}: <span class="muted">—</span></li>`;
+      }
+      return `<li>${esc(LABELS[category.key])}${suffix}: <strong>${esc(winner.playerId)}</strong> <span class="muted">${esc(winner.claimId)} · ${fmtTime(winner.at)}</span></li>`;
+    }).join('');
+  }
+
+  function renderHistory() {
+    $('history').innerHTML = state.game.called.length
+      ? state.game.called.map((call) => `<li><strong>${call.letter} ${call.n}</strong> <span class="muted">${fmtTime(call.at)}</span></li>`).join('')
+      : '<li class="muted">No numbers called yet.</li>';
+  }
+
+  function render() {
+    if (!state) return;
+    $('admin-game-number').textContent = state.game.number;
+    $('admin-status').textContent = state.game.status;
+    $('admin-status').className = `status-pill ${state.game.status}`;
+    $('admin-player-count').textContent = state.game.players;
+    const last = state.game.lastCall;
+    $('last-call').textContent = last ? `${last.letter} ${last.n}` : '—';
+    $('last-call').classList.toggle('no-call', !last);
+    $('call-next').disabled = state.game.status === 'finished' || state.remaining === 0;
+    $('undo-call').disabled = state.game.calledCount === 0;
+    renderBoard();
+    renderCategories();
+    renderClaims();
+    renderWinners();
+    renderHistory();
+  }
+
+  function applyState(next) {
+    const firstLoad = state === null;
+    const gameChanged = state !== null && state.game.id !== next.game.id;
+    state = next;
+    if (gameChanged) catDirty = false;
+    showApp();
+    render();
+
+    const key = `${next.game.id}:${next.game.calledCount}`;
+    if (!firstLoad && !gameChanged && lastSpoken !== key && next.game.lastCall) {
+      speak(`${next.game.lastCall.letter} ${next.game.lastCall.n}`);
+    }
+    lastSpoken = key;
+  }
+
+  async function refresh() {
+    try {
+      applyState(await api('/api/admin/state'));
+    } catch (error) {
+      if (error.status === 401) {
+        showLogin();
+      } else {
+        toast(error.message);
+      }
+    }
+  }
+
+  function startPolling() {
+    if (!pollTimer) pollTimer = setInterval(refresh, 2000);
+  }
+
+  async function post(path, body) {
+    try {
+      applyState(await api(path, {
+        method: 'POST',
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }));
+    } catch (error) {
+      toast(error.message);
+      refresh();
+    }
+  }
+
+  $('admin-login-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const errorElement = $('admin-login-error');
+    errorElement.hidden = true;
+    try {
+      await api('/api/admin/login', {
+        method: 'POST',
+        body: JSON.stringify({ password: $('admin-password').value }),
+      });
+      await refresh();
+      startPolling();
+      $('admin-password').value = '';
+    } catch (error) {
+      errorElement.textContent = error.message;
+      errorElement.hidden = false;
+    }
+  });
+
+  $('admin-logout').addEventListener('click', async () => {
+    try {
+      await api('/api/admin/logout', { method: 'POST' });
+    } catch (_) {
+      // Reload regardless.
+    }
+    location.reload();
+  });
+
+  $('call-next').addEventListener('click', () => post('/api/admin/call'));
+  $('undo-call').addEventListener('click', () => post('/api/admin/undo-call'));
+
+  for (const category of CATEGORIES) {
+    $(`cat-${category.key}`).addEventListener('change', () => {
+      catDirty = true;
+    });
+  }
+
+  $('save-categories').addEventListener('click', async () => {
+    const categories = {};
+    for (const category of CATEGORIES) {
+      categories[category.key] = $(`cat-${category.key}`).checked;
+    }
+    if (!Object.values(categories).some(Boolean)) {
+      toast('At least one category must be enabled');
+      return;
+    }
+    try {
+      const next = await api('/api/admin/categories', {
+        method: 'POST',
+        body: JSON.stringify(categories),
+      });
+      catDirty = false;
+      applyState(next);
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+
+  $('claims').addEventListener('click', (event) => {
+    const confirmButton = event.target.closest('button[data-claim]');
+    if (confirmButton) {
+      post(`/api/admin/claims/${encodeURIComponent(confirmButton.dataset.claim)}/winner`);
+      return;
+    }
+    const clearButton = event.target.closest('button[data-clear]');
+    if (clearButton) {
+      post(`/api/admin/winners/${encodeURIComponent(clearButton.dataset.clear)}/clear`);
+    }
+  });
+
+  if (new URLSearchParams(location.search).get('reset') === '1') {
+    toast('New game started');
+  }
+
+  (async () => {
+    try {
+      applyState(await api('/api/admin/state'));
+      startPolling();
+    } catch (error) {
+      showLogin();
+      if (error.status !== 401) toast(error.message);
+    }
+  })();
+})();

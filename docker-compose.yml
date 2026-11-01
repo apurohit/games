@@ -1,0 +1,12 @@
+services:
+  bingo:
+    build: .
+    ports:
+      - "3000:3000"
+    env_file: .env
+    volumes:
+      - bingo-data:/data
+    restart: unless-stopped
+
+volumes:
+  bingo-data:
