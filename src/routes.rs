@@ -11,8 +11,8 @@ use crate::assets;
 use crate::auth::{self, ApiError, SessionId};
 use crate::game;
 use crate::model::{
-    Call, Categories, Category, Claim, Game, Player, State as GameState, Status, Ticket,
-    CATEGORY_ORDER,
+    Call, Categories, Category, Claim, Game, GameArchive, Player, State as GameState, Status,
+    Ticket, CATEGORY_ORDER, CATEGORY_SCHEMA,
 };
 use crate::store;
 use crate::AppState;
@@ -79,6 +79,20 @@ struct PlayerView {
     id: String,
     name: Option<String>,
     tickets: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PastGameView {
+    id: String,
+    number: u32,
+    status: Status,
+    started_at: u64,
+    ended_at: u64,
+    called_count: usize,
+    players: Vec<PlayerView>,
+    claims: Vec<ClaimView>,
+    winners: WinnersView,
 }
 
 #[derive(Serialize)]
@@ -233,8 +247,7 @@ fn build_player_state(state: &GameState, player: &Player) -> PlayerState {
     }
 }
 
-fn build_admin_state(state: &GameState) -> AdminState {
-    let game = &state.game;
+fn player_views(game: &Game) -> Vec<PlayerView> {
     let mut players: Vec<PlayerView> = game
         .players
         .values()
@@ -245,6 +258,37 @@ fn build_admin_state(state: &GameState) -> AdminState {
         })
         .collect();
     players.sort_by(|a, b| a.id.cmp(&b.id));
+    players
+}
+
+fn past_game_view(archive: &GameArchive) -> PastGameView {
+    let state = GameState {
+        secret: String::new(),
+        category_schema: CATEGORY_SCHEMA,
+        categories: archive.categories.clone(),
+        game: archive.game.clone(),
+    };
+    PastGameView {
+        id: archive.game.id.clone(),
+        number: archive.game.number,
+        status: archive.game.status,
+        started_at: archive.game.started_at,
+        ended_at: archive.archived_at,
+        called_count: archive.game.called.len(),
+        players: player_views(&archive.game),
+        claims: archive
+            .game
+            .claims
+            .iter()
+            .map(|claim| claim_view(&state, claim))
+            .collect(),
+        winners: winners_view(&state),
+    }
+}
+
+fn build_admin_state(state: &GameState) -> AdminState {
+    let game = &state.game;
+    let players = player_views(game);
 
     AdminState {
         game: GameAdminView {
@@ -271,7 +315,14 @@ fn persist(app: &AppState, state: &GameState) -> Result<(), ApiError> {
     store::save(state, &app.config.data_dir).map_err(|err| {
         eprintln!("state save failed: {err}");
         ApiError::server("Could not save game state")
-    })
+    })?;
+    if state.game.started && state.game.status == Status::Finished {
+        if let Err(err) = store::archive_game(&state.game, &state.categories, &app.config.data_dir)
+        {
+            eprintln!("could not archive finished game {}: {err}", state.game.id);
+        }
+    }
+    Ok(())
 }
 
 fn html(body: &'static str) -> Response {
@@ -316,6 +367,23 @@ async fn reset_page(AxumState(app): AxumState<Arc<AppState>>, headers: HeaderMap
         return Redirect::to("/admin").into_response();
     }
     html(assets::RESET_HTML)
+}
+
+async fn past_games_page(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !auth::is_admin(&app, &headers) {
+        return Redirect::to("/admin").into_response();
+    }
+    html(assets::PAST_GAMES_HTML)
+}
+
+async fn past_games_js() -> Response {
+    asset(
+        "text/javascript; charset=utf-8",
+        assets::PAST_GAMES_JS,
+    )
 }
 
 async fn reset_post(AxumState(app): AxumState<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -645,12 +713,36 @@ async fn admin_categories(
     Ok(Json(build_admin_state(&state)))
 }
 
+async fn admin_games(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<PastGameView>>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let mut archives = store::load_archives(&app.config.data_dir).map_err(|err| {
+        eprintln!("could not read game archives: {err}");
+        ApiError::server("Could not read past games")
+    })?;
+    archives.sort_by(|a, b| {
+        b.game
+            .started_at
+            .cmp(&a.game.started_at)
+            .then(b.game.number.cmp(&a.game.number))
+    });
+    Ok(Json(archives.iter().map(past_game_view).collect()))
+}
+
 async fn admin_reset(
     AxumState(app): AxumState<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
     let mut state = app.state.lock().expect("state lock");
+    if state.game.started {
+        if let Err(err) = store::archive_game(&state.game, &state.categories, &app.config.data_dir)
+        {
+            eprintln!("could not archive game {}: {err}", state.game.id);
+        }
+    }
     game::reset_game(&mut state, app.config.tickets_per_player);
     persist(&app, &state)?;
     Ok(Json(build_admin_state(&state)))
@@ -665,6 +757,8 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
         .route("/style.css", get(style_css))
         .route("/admin", get(admin_page))
         .route("/admin.js", get(admin_js))
+        .route("/admin/past-games", get(past_games_page))
+        .route("/past-games.js", get(past_games_js))
         .route("/admin/reset", get(reset_page).post(reset_post))
         .route("/api/health", get(health))
         .route("/api/player/login", post(player_login))
@@ -687,6 +781,7 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
             post(admin_clear_winner),
         )
         .route("/api/admin/categories", post(admin_categories))
+        .route("/api/admin/games", get(admin_games))
         .route("/api/admin/reset", post(admin_reset))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

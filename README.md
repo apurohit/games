@@ -14,7 +14,9 @@ docker compose up --build -d
 - Admin: <http://localhost:3000/admin>
 - Reset to a new game: <http://localhost:3000/admin/reset> (admin login required)
 
-Game state is written to `/data/state.json` inside the `bingo-data` volume, so restarts resume the same game. A game is finished once every enabled prize category has a confirmed winner; call next is then blocked until reset.
+Game state is written to `/data/state.json` under the host directory `./data` (bind-mounted to `/data` in the container), so restarts resume the same game. Finished and reset games are archived under `/data/games/` and listed under **Past games** in the admin UI. A game is finished once every enabled prize category has a confirmed winner; call next is then blocked until reset.
+
+The host directory must be writable by uid 1000 (the container's `bingo` user); create it with `mkdir -p ./data` before the first start.
 
 ## Configuration
 
@@ -26,7 +28,7 @@ Game state is written to `/data/state.json` inside the `bingo-data` volume, so r
 | `TICKETS_PER_PLAYER` | `1` | Tickets issued per player (1-6), applied to new players and on reset. |
 | `CATEGORIES` | rows, columns, full house | Comma-separated prize categories to enable. See below. |
 | `PORT` | `3000` | HTTP port. |
-| `DATA_DIR` | `data` | Directory for `state.json` (Docker image sets `/data`). |
+| `DATA_DIR` | `data` | Directory for `state.json` and the `games/` archive (Docker image sets `/data`). |
 | `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy so `X-Forwarded-For` is used for the player's IP. |
 | `COOKIE_SECURE` | `false` | Set `true` when served over HTTPS. |
 
@@ -73,6 +75,12 @@ Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app be
 - Admin undo removes the last called number and any daubs of it; winners that no longer qualify are revoked. Clearing a winner lets the admin pick again.
 - Players can enter an optional display name at login; the admin sees it next to the 5-digit player ID in claims and winners. The name is a label only, not an authentication identity.
 - Tickets are tied to the browser session cookie plus the client IP. Clearing cookies or using a different browser creates a new player with new tickets.
+
+## Past games
+
+Every game has a unique ID (`G-<started-at-ms>-<suffix>`). When a game finishes, or when the admin resets a started game, a snapshot is written to `<DATA_DIR>/games/<game-id>.json` containing the enabled categories, called numbers, players, claims and winners. Admin → **Past games** lists the archives newest first with the winners, players and game times.
+
+Archives are plain JSON, so they can be backed up or kept alongside `state.json`. The admin link is at `/admin/past-games`.
 
 ## Local development
 

@@ -18,7 +18,7 @@ pub fn random_hex(bytes: usize) -> String {
 }
 
 pub fn random_game_id() -> String {
-    format!("G-{}", random_hex(4))
+    format!("G-{}-{}", now_ms(), random_hex(2))
 }
 
 pub fn random_ticket_id() -> String {
@@ -406,6 +406,13 @@ pub struct State {
     pub category_schema: u32,
     pub categories: Categories,
     pub game: Game,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GameArchive {
+    pub game: Game,
+    pub categories: Categories,
+    pub archived_at: u64,
 }
 
 impl State {

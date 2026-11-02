@@ -118,6 +118,11 @@ async fn main() {
     if let Err(err) = store::save(&state, &config.data_dir) {
         eprintln!("could not persist initial state: {err}");
     }
+    if state.game.started && state.game.status == model::Status::Finished {
+        if let Err(err) = store::archive_game(&state.game, &state.categories, &config.data_dir) {
+            eprintln!("could not archive finished game {}: {err}", state.game.id);
+        }
+    }
 
     let state = Arc::new(AppState {
         state: Mutex::new(state),
