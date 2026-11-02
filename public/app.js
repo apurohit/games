@@ -218,6 +218,7 @@
 
   function renderWins() {
     const won = CATEGORIES.filter((category) => {
+      if (!state.settings.categories[category.key]) return false;
       const winner = state.winners[category.key];
       return winner && winner.playerId === state.me.id;
     });

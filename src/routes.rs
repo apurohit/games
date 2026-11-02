@@ -468,6 +468,7 @@ fn winner_for(game: &Game, category: Category) -> Option<WinnerView> {
 fn winners_view(game: &Game) -> WinnersView {
     CATEGORY_ORDER
         .iter()
+        .filter(|category| game.categories.get(**category))
         .filter_map(|&category| winner_for(game, category).map(|winner| (category.key(), winner)))
         .collect()
 }
