@@ -46,7 +46,12 @@
 
     return `<article class="card">
       <h2>Game ${game.number} <span class="muted">${esc(game.id)}</span></h2>
-      <p class="muted">${status} · started ${fmtTime(game.startedAt)} · ended ${fmtTime(game.endedAt)} · ${game.calledCount} numbers called · ${game.claims.length} ${game.claims.length === 1 ? 'claim' : 'claims'} · ${game.players.length} ${game.players.length === 1 ? 'player' : 'players'}</p>
+      <div class="game-meta muted">
+        <div>${status}</div>
+        <div>Started ${fmtTime(game.startedAt)}</div>
+        <div>Ended ${fmtTime(game.endedAt)}</div>
+        <div>${game.calledCount} numbers called · ${game.claims.length} ${game.claims.length === 1 ? 'claim' : 'claims'} · ${game.players.length} ${game.players.length === 1 ? 'player' : 'players'}</div>
+      </div>
       <div class="label">Winners</div>
       <ul class="winners-list">${winnerRows}</ul>
       <div class="label">Players</div>

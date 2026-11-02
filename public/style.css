@@ -87,6 +87,12 @@ li { margin: 6px 0; }
   font-size: 12px;
 }
 
+.game-meta {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 12px;
+}
+
 .status-pill {
   padding: 3px 10px;
   border-radius: 999px;
