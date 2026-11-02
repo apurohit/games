@@ -189,6 +189,15 @@
       : '<li class="muted">No claims yet.</li>';
   }
 
+  function renderWins() {
+    const won = CATEGORIES.filter((category) => {
+      const winner = state.winners[category.key];
+      return winner && winner.playerId === state.me.id;
+    });
+    $('won-card').hidden = won.length === 0;
+    $('my-wins').innerHTML = won.map((category) => `<li>${esc(category.label)}</li>`).join('');
+  }
+
   function renderWinners() {
     $('winners').innerHTML = CATEGORIES.map((category) => {
       const winner = state.winners[category.key];
@@ -234,6 +243,7 @@
     renderBoard();
     renderTickets();
     renderClaims();
+    renderWins();
     renderWinners();
     renderBanner();
   }
