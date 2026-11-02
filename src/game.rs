@@ -39,11 +39,29 @@ pub fn marked_count(ticket: &Ticket) -> usize {
     1 + ticket.daubs.len()
 }
 
+fn row_complete(ticket: &Ticket, row: usize) -> bool {
+    (0..5).all(|c| is_marked(ticket, row, c))
+}
+
+fn column_complete(ticket: &Ticket, column: usize) -> bool {
+    (0..5).all(|r| is_marked(ticket, r, column))
+}
+
 pub fn qualifies_ticket(ticket: &Ticket, category: Category) -> bool {
     match category {
         Category::Jaldi5 => marked_count(ticket) >= 5,
-        Category::Row => (0..5).any(|r| (0..5).all(|c| is_marked(ticket, r, c))),
-        Category::Column => (0..5).any(|c| (0..5).all(|r| is_marked(ticket, r, c))),
+        Category::Row1 => row_complete(ticket, 0),
+        Category::Row2 => row_complete(ticket, 1),
+        Category::Row3 => row_complete(ticket, 2),
+        Category::Row4 => row_complete(ticket, 3),
+        Category::Row5 => row_complete(ticket, 4),
+        Category::Col1 => column_complete(ticket, 0),
+        Category::Col2 => column_complete(ticket, 1),
+        Category::Col3 => column_complete(ticket, 2),
+        Category::Col4 => column_complete(ticket, 3),
+        Category::Col5 => column_complete(ticket, 4),
+        Category::DiagDown => (0..5).all(|i| is_marked(ticket, i, i)),
+        Category::DiagUp => (0..5).all(|i| is_marked(ticket, i, 4 - i)),
         Category::FullHouse => marked_count(ticket) == 25,
     }
 }
@@ -409,14 +427,26 @@ mod tests {
     }
 
     #[test]
-    fn row_and_column_detection_include_free_center() {
+    fn row_column_and_diagonal_detection_include_free_center() {
         let mut ticket = generate_ticket();
         ticket.daubs = vec![(2, 0), (2, 1), (2, 3), (2, 4)];
-        assert!(qualifies_ticket(&ticket, Category::Row));
+        assert!(qualifies_ticket(&ticket, Category::Row3));
+        assert!(!qualifies_ticket(&ticket, Category::Row2));
 
         let mut ticket = generate_ticket();
         ticket.daubs = vec![(0, 2), (1, 2), (3, 2), (4, 2)];
-        assert!(qualifies_ticket(&ticket, Category::Column));
+        assert!(qualifies_ticket(&ticket, Category::Col3));
+        assert!(!qualifies_ticket(&ticket, Category::Col2));
+
+        let mut ticket = generate_ticket();
+        ticket.daubs = vec![(0, 0), (1, 1), (3, 3), (4, 4)];
+        assert!(qualifies_ticket(&ticket, Category::DiagDown));
+        assert!(!qualifies_ticket(&ticket, Category::DiagUp));
+
+        let mut ticket = generate_ticket();
+        ticket.daubs = vec![(0, 4), (1, 3), (3, 1), (4, 0)];
+        assert!(qualifies_ticket(&ticket, Category::DiagUp));
+        assert!(!qualifies_ticket(&ticket, Category::DiagDown));
     }
 
     #[test]
@@ -433,7 +463,11 @@ mod tests {
     #[test]
     fn undo_removes_daubs_and_invalidates_winner() {
         let mut state = State::new();
-        add_player_with_daubs(&mut state, "key", vec![(0, 0), (0, 1), (0, 2), (0, 3)]);
+        add_player_with_daubs(
+            &mut state,
+            "key",
+            vec![(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)],
+        );
         let numbers: Vec<u8> = {
             let ticket = &state.game.players["key"].tickets[0];
             ticket
@@ -444,18 +478,18 @@ mod tests {
         };
         state.game.called = numbers.iter().map(|n| Call { n: *n, at: 1 }).collect();
 
-        let claim = add_claim(&mut state, "key", Category::Jaldi5).unwrap();
+        let claim = add_claim(&mut state, "key", Category::Row1).unwrap();
         confirm_winner(&mut state, &claim.id).unwrap();
-        assert!(state.game.winners.jaldi5.is_some());
+        assert!(state.game.winners.row1.is_some());
 
         undo_last_call(&mut state).unwrap();
 
         assert_eq!(
             state.game.players["key"].tickets[0].daubs.len(),
-            3,
+            4,
             "daubed number was removed"
         );
-        assert!(state.game.winners.jaldi5.is_none());
+        assert!(state.game.winners.row1.is_none());
         assert_eq!(
             state
                 .game
@@ -472,11 +506,19 @@ mod tests {
     #[test]
     fn clear_winner_restores_pending_claims() {
         let mut state = State::new();
-        add_player_with_daubs(&mut state, "k1", vec![(0, 0), (0, 1), (0, 2), (0, 3)]);
-        add_player_with_daubs(&mut state, "k2", vec![(1, 0), (1, 1), (1, 2), (1, 3)]);
+        add_player_with_daubs(
+            &mut state,
+            "k1",
+            vec![(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)],
+        );
+        add_player_with_daubs(
+            &mut state,
+            "k2",
+            vec![(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)],
+        );
 
-        let first = add_claim(&mut state, "k1", Category::Jaldi5).unwrap();
-        let second = add_claim(&mut state, "k2", Category::Jaldi5).unwrap();
+        let first = add_claim(&mut state, "k1", Category::Row1).unwrap();
+        let second = add_claim(&mut state, "k2", Category::Row1).unwrap();
         confirm_winner(&mut state, &first.id).unwrap();
         assert_eq!(
             state
@@ -489,8 +531,8 @@ mod tests {
             ClaimStatus::Rejected
         );
 
-        clear_winner(&mut state, Category::Jaldi5).unwrap();
-        assert!(state.game.winners.jaldi5.is_none());
+        clear_winner(&mut state, Category::Row1).unwrap();
+        assert!(state.game.winners.row1.is_none());
         for claim in &state.game.claims {
             assert_eq!(claim.status, ClaimStatus::Pending);
         }
@@ -514,20 +556,19 @@ mod tests {
         assert_eq!(state.game.number, old_game_number + 1);
         assert!(state.game.called.is_empty());
         assert!(state.game.claims.is_empty());
-        assert!(state.game.winners.jaldi5.is_none());
+        assert!(state.game.winners.get(Category::Jaldi5).is_none());
         assert_eq!(state.game.status, Status::Active);
     }
 
     #[test]
     fn status_finishes_only_when_every_enabled_category_is_won() {
         let mut state = State::new();
-        state.game.winners.jaldi5 = Some("x".to_string());
-        state.game.winners.row = Some("x".to_string());
-        state.game.winners.column = Some("x".to_string());
+        state.categories = Categories::from_csv("row1,row2").unwrap();
+        state.game.winners.row1 = Some("x".to_string());
         recalc_status(&mut state);
         assert_eq!(state.game.status, Status::Active);
 
-        state.categories.fullhouse = false;
+        state.game.winners.row2 = Some("x".to_string());
         recalc_status(&mut state);
         assert_eq!(state.game.status, Status::Finished);
     }

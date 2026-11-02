@@ -48,31 +48,74 @@ pub enum ClaimStatus {
     Rejected,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Category {
     #[serde(rename = "jaldi5")]
     Jaldi5,
-    #[serde(rename = "row")]
-    Row,
-    #[serde(rename = "column")]
-    Column,
+    #[serde(rename = "row1")]
+    Row1,
+    #[serde(rename = "row2")]
+    Row2,
+    #[serde(rename = "row3")]
+    Row3,
+    #[serde(rename = "row4")]
+    Row4,
+    #[serde(rename = "row5")]
+    Row5,
+    #[serde(rename = "col1")]
+    Col1,
+    #[serde(rename = "col2")]
+    Col2,
+    #[serde(rename = "col3")]
+    Col3,
+    #[serde(rename = "col4")]
+    Col4,
+    #[serde(rename = "col5")]
+    Col5,
+    #[serde(rename = "diagdown")]
+    DiagDown,
+    #[serde(rename = "diagup")]
+    DiagUp,
     #[serde(rename = "fullhouse")]
     FullHouse,
 }
 
-pub const CATEGORY_ORDER: [Category; 4] = [
+pub const CATEGORY_ORDER: [Category; 14] = [
     Category::Jaldi5,
-    Category::Row,
-    Category::Column,
+    Category::Row1,
+    Category::Row2,
+    Category::Row3,
+    Category::Row4,
+    Category::Row5,
+    Category::Col1,
+    Category::Col2,
+    Category::Col3,
+    Category::Col4,
+    Category::Col5,
+    Category::DiagDown,
+    Category::DiagUp,
     Category::FullHouse,
 ];
+
+/// Bumped when the category set changes; stored state below this is migrated.
+pub const CATEGORY_SCHEMA: u32 = 2;
 
 impl Category {
     pub fn key(self) -> &'static str {
         match self {
             Category::Jaldi5 => "jaldi5",
-            Category::Row => "row",
-            Category::Column => "column",
+            Category::Row1 => "row1",
+            Category::Row2 => "row2",
+            Category::Row3 => "row3",
+            Category::Row4 => "row4",
+            Category::Row5 => "row5",
+            Category::Col1 => "col1",
+            Category::Col2 => "col2",
+            Category::Col3 => "col3",
+            Category::Col4 => "col4",
+            Category::Col5 => "col5",
+            Category::DiagDown => "diagdown",
+            Category::DiagUp => "diagup",
             Category::FullHouse => "fullhouse",
         }
     }
@@ -80,8 +123,18 @@ impl Category {
     pub fn label(self) -> &'static str {
         match self {
             Category::Jaldi5 => "Quick 5 (Jaldi 5)",
-            Category::Row => "Row",
-            Category::Column => "Column",
+            Category::Row1 => "Row 1",
+            Category::Row2 => "Row 2",
+            Category::Row3 => "Row 3",
+            Category::Row4 => "Row 4",
+            Category::Row5 => "Row 5",
+            Category::Col1 => "Column B",
+            Category::Col2 => "Column I",
+            Category::Col3 => "Column N",
+            Category::Col4 => "Column G",
+            Category::Col5 => "Column O",
+            Category::DiagDown => "Diagonal ↘",
+            Category::DiagUp => "Diagonal ↗",
             Category::FullHouse => "Full House",
         }
     }
@@ -89,8 +142,18 @@ impl Category {
     pub fn from_key(key: &str) -> Option<Category> {
         match key {
             "jaldi5" => Some(Category::Jaldi5),
-            "row" => Some(Category::Row),
-            "column" => Some(Category::Column),
+            "row1" => Some(Category::Row1),
+            "row2" => Some(Category::Row2),
+            "row3" => Some(Category::Row3),
+            "row4" => Some(Category::Row4),
+            "row5" => Some(Category::Row5),
+            "col1" => Some(Category::Col1),
+            "col2" => Some(Category::Col2),
+            "col3" => Some(Category::Col3),
+            "col4" => Some(Category::Col4),
+            "col5" => Some(Category::Col5),
+            "diagdown" => Some(Category::DiagDown),
+            "diagup" => Some(Category::DiagUp),
             "fullhouse" => Some(Category::FullHouse),
             _ => None,
         }
@@ -98,19 +161,40 @@ impl Category {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Categories {
     pub jaldi5: bool,
-    pub row: bool,
-    pub column: bool,
+    pub row1: bool,
+    pub row2: bool,
+    pub row3: bool,
+    pub row4: bool,
+    pub row5: bool,
+    pub col1: bool,
+    pub col2: bool,
+    pub col3: bool,
+    pub col4: bool,
+    pub col5: bool,
+    pub diagdown: bool,
+    pub diagup: bool,
     pub fullhouse: bool,
 }
 
 impl Default for Categories {
     fn default() -> Self {
         Categories {
-            jaldi5: true,
-            row: true,
-            column: true,
+            jaldi5: false,
+            row1: true,
+            row2: true,
+            row3: true,
+            row4: true,
+            row5: true,
+            col1: true,
+            col2: true,
+            col3: true,
+            col4: true,
+            col5: true,
+            diagdown: false,
+            diagup: false,
             fullhouse: true,
         }
     }
@@ -128,22 +212,80 @@ impl Categories {
     pub fn get(&self, cat: Category) -> bool {
         match cat {
             Category::Jaldi5 => self.jaldi5,
-            Category::Row => self.row,
-            Category::Column => self.column,
+            Category::Row1 => self.row1,
+            Category::Row2 => self.row2,
+            Category::Row3 => self.row3,
+            Category::Row4 => self.row4,
+            Category::Row5 => self.row5,
+            Category::Col1 => self.col1,
+            Category::Col2 => self.col2,
+            Category::Col3 => self.col3,
+            Category::Col4 => self.col4,
+            Category::Col5 => self.col5,
+            Category::DiagDown => self.diagdown,
+            Category::DiagUp => self.diagup,
             Category::FullHouse => self.fullhouse,
         }
     }
 
+    pub fn set(&mut self, cat: Category, value: bool) {
+        match cat {
+            Category::Jaldi5 => self.jaldi5 = value,
+            Category::Row1 => self.row1 = value,
+            Category::Row2 => self.row2 = value,
+            Category::Row3 => self.row3 = value,
+            Category::Row4 => self.row4 = value,
+            Category::Row5 => self.row5 = value,
+            Category::Col1 => self.col1 = value,
+            Category::Col2 => self.col2 = value,
+            Category::Col3 => self.col3 = value,
+            Category::Col4 => self.col4 = value,
+            Category::Col5 => self.col5 = value,
+            Category::DiagDown => self.diagdown = value,
+            Category::DiagUp => self.diagup = value,
+            Category::FullHouse => self.fullhouse = value,
+        }
+    }
+
     pub fn any_enabled(&self) -> bool {
-        self.jaldi5 || self.row || self.column || self.fullhouse
+        CATEGORY_ORDER.iter().any(|cat| self.get(*cat))
+    }
+
+    /// Parse a comma-separated list of category keys; listed categories are
+    /// enabled and everything else is disabled.
+    pub fn from_csv(value: &str) -> Result<Categories, String> {
+        let mut categories = Categories::default();
+        for category in CATEGORY_ORDER {
+            categories.set(category, false);
+        }
+        for token in value.split(',').map(str::trim).filter(|token| !token.is_empty()) {
+            let category = Category::from_key(token)
+                .ok_or_else(|| format!("unknown category '{token}'"))?;
+            categories.set(category, true);
+        }
+        if !categories.any_enabled() {
+            return Err("at least one category must be listed".to_string());
+        }
+        Ok(categories)
     }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Winners {
     pub jaldi5: Option<String>,
-    pub row: Option<String>,
-    pub column: Option<String>,
+    pub row1: Option<String>,
+    pub row2: Option<String>,
+    pub row3: Option<String>,
+    pub row4: Option<String>,
+    pub row5: Option<String>,
+    pub col1: Option<String>,
+    pub col2: Option<String>,
+    pub col3: Option<String>,
+    pub col4: Option<String>,
+    pub col5: Option<String>,
+    pub diagdown: Option<String>,
+    pub diagup: Option<String>,
     pub fullhouse: Option<String>,
 }
 
@@ -151,8 +293,18 @@ impl Winners {
     pub fn get(&self, cat: Category) -> Option<&String> {
         match cat {
             Category::Jaldi5 => self.jaldi5.as_ref(),
-            Category::Row => self.row.as_ref(),
-            Category::Column => self.column.as_ref(),
+            Category::Row1 => self.row1.as_ref(),
+            Category::Row2 => self.row2.as_ref(),
+            Category::Row3 => self.row3.as_ref(),
+            Category::Row4 => self.row4.as_ref(),
+            Category::Row5 => self.row5.as_ref(),
+            Category::Col1 => self.col1.as_ref(),
+            Category::Col2 => self.col2.as_ref(),
+            Category::Col3 => self.col3.as_ref(),
+            Category::Col4 => self.col4.as_ref(),
+            Category::Col5 => self.col5.as_ref(),
+            Category::DiagDown => self.diagdown.as_ref(),
+            Category::DiagUp => self.diagup.as_ref(),
             Category::FullHouse => self.fullhouse.as_ref(),
         }
     }
@@ -160,8 +312,18 @@ impl Winners {
     pub fn set(&mut self, cat: Category, value: Option<String>) {
         match cat {
             Category::Jaldi5 => self.jaldi5 = value,
-            Category::Row => self.row = value,
-            Category::Column => self.column = value,
+            Category::Row1 => self.row1 = value,
+            Category::Row2 => self.row2 = value,
+            Category::Row3 => self.row3 = value,
+            Category::Row4 => self.row4 = value,
+            Category::Row5 => self.row5 = value,
+            Category::Col1 => self.col1 = value,
+            Category::Col2 => self.col2 = value,
+            Category::Col3 => self.col3 = value,
+            Category::Col4 => self.col4 = value,
+            Category::Col5 => self.col5 = value,
+            Category::DiagDown => self.diagdown = value,
+            Category::DiagUp => self.diagup = value,
             Category::FullHouse => self.fullhouse = value,
         }
     }
@@ -235,6 +397,8 @@ impl Default for Game {
 pub struct State {
     #[serde(default)]
     pub secret: String,
+    #[serde(default)]
+    pub category_schema: u32,
     pub categories: Categories,
     pub game: Game,
 }
@@ -243,6 +407,7 @@ impl State {
     pub fn new() -> Self {
         State {
             secret: String::new(),
+            category_schema: CATEGORY_SCHEMA,
             categories: Categories::default(),
             game: Game::new(),
         }
@@ -271,13 +436,55 @@ mod tests {
     #[test]
     fn categories_enabled_order_is_stable() {
         let cats = Categories::default();
-        assert_eq!(cats.enabled(), CATEGORY_ORDER.to_vec());
-        let disabled = Categories {
-            jaldi5: false,
-            row: true,
-            column: false,
-            fullhouse: true,
-        };
-        assert_eq!(disabled.enabled(), vec![Category::Row, Category::FullHouse]);
+        assert!(!cats.jaldi5);
+        assert!(!cats.diagdown);
+        assert!(!cats.diagup);
+        assert!(cats.row1 && cats.row5 && cats.col1 && cats.col5);
+        assert!(cats.fullhouse);
+        assert_eq!(
+            cats.enabled(),
+            vec![
+                Category::Row1,
+                Category::Row2,
+                Category::Row3,
+                Category::Row4,
+                Category::Row5,
+                Category::Col1,
+                Category::Col2,
+                Category::Col3,
+                Category::Col4,
+                Category::Col5,
+                Category::FullHouse,
+            ]
+        );
+
+        let mut custom = Categories::default();
+        custom.row3 = false;
+        custom.fullhouse = false;
+        custom.diagup = true;
+        assert_eq!(
+            custom.enabled(),
+            vec![
+                Category::Row1,
+                Category::Row2,
+                Category::Row4,
+                Category::Row5,
+                Category::Col1,
+                Category::Col2,
+                Category::Col3,
+                Category::Col4,
+                Category::Col5,
+                Category::DiagUp,
+            ]
+        );
+    }
+
+    #[test]
+    fn categories_parse_from_csv() {
+        let cats = Categories::from_csv("row1, fullhouse").unwrap();
+        assert_eq!(cats.enabled(), vec![Category::Row1, Category::FullHouse]);
+
+        assert!(Categories::from_csv("row1,nope").is_err());
+        assert!(Categories::from_csv("").is_err());
     }
 }

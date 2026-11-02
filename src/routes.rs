@@ -12,6 +12,7 @@ use crate::auth::{self, ApiError, SessionId};
 use crate::game;
 use crate::model::{
     Call, Categories, Category, Claim, Game, Player, State as GameState, Status, Ticket,
+    CATEGORY_ORDER,
 };
 use crate::store;
 use crate::AppState;
@@ -97,13 +98,7 @@ struct WinnerView {
     at: u64,
 }
 
-#[derive(Serialize)]
-struct WinnersView {
-    jaldi5: Option<WinnerView>,
-    row: Option<WinnerView>,
-    column: Option<WinnerView>,
-    fullhouse: Option<WinnerView>,
-}
+type WinnersView = std::collections::BTreeMap<&'static str, WinnerView>;
 
 #[derive(Serialize)]
 struct SettingsView {
@@ -162,12 +157,12 @@ fn winner_for(game: &Game, category: Category) -> Option<WinnerView> {
 }
 
 fn winners_view(game: &Game) -> WinnersView {
-    WinnersView {
-        jaldi5: winner_for(game, Category::Jaldi5),
-        row: winner_for(game, Category::Row),
-        column: winner_for(game, Category::Column),
-        fullhouse: winner_for(game, Category::FullHouse),
-    }
+    CATEGORY_ORDER
+        .iter()
+        .filter_map(|&category| {
+            winner_for(game, category).map(|winner| (category.key(), winner))
+        })
+        .collect()
 }
 
 fn ticket_view(ticket: &Ticket) -> TicketView {

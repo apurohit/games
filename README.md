@@ -24,10 +24,32 @@ Game state is written to `/data/state.json` inside the `bingo-data` volume, so r
 | `PLAYER_PASSWORD` | required | Shared password players use to view their tickets. |
 | `SESSION_SECRET` | generated | Optional cookie-signing secret. If unset, one is generated and stored next to the game state. |
 | `TICKETS_PER_PLAYER` | `1` | Tickets issued per player (1-6), applied to new players and on reset. |
+| `CATEGORIES` | rows, columns, full house | Comma-separated prize categories to enable. See below. |
 | `PORT` | `3000` | HTTP port. |
 | `DATA_DIR` | `data` | Directory for `state.json` (Docker image sets `/data`). |
 | `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy so `X-Forwarded-For` is used for the player's IP. |
 | `COOKIE_SECURE` | `false` | Set `true` when served over HTTPS. |
+
+### Prize categories
+
+`CATEGORIES` lists the enabled prizes as comma-separated keys; anything not listed is disabled. If unset, the defaults below apply.
+
+| Key | Prize | Default |
+|---|---|---|
+| `jaldi5` | Quick 5 (Jaldi 5) — any five marked squares | off |
+| `row1`–`row5` | Horizontal row 1–5 | on |
+| `col1`–`col5` | Vertical column B, I, N, G, O | on |
+| `diagdown` | Diagonal ↘ (top-left to bottom-right) | off |
+| `diagup` | Diagonal ↗ (top-right to bottom-left) | off |
+| `fullhouse` | Full House | on |
+
+For example, the default set:
+
+```sh
+CATEGORIES=row1,row2,row3,row4,row5,col1,col2,col3,col4,col5,fullhouse
+```
+
+The admin page can also toggle categories at runtime; those changes are saved with the game state. A `CATEGORIES` value in the environment overrides the saved settings on every start.
 
 ## Production deployment
 
@@ -45,7 +67,7 @@ Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app be
 ## Game rules
 
 - Numbers are drawn from 1-75. Columns are B (1-15), I (16-30), N (31-45), G (46-60), O (61-75). The center square is FREE.
-- Categories: Quick 5 / Jaldi 5 (any 5 marked), Row, Column, Full House. Each enabled category has one winner.
+- Prizes: each row, each column, both diagonals, Full House, and Quick 5 / Jaldi 5 (any five marked). The enabled set is configurable (see above). Each enabled prize has one winner, and the game finishes when all are won.
 - Players daub called numbers on their own ticket and claim a prize. The admin sees claims in order and marks the first caller.
 - Admin undo removes the last called number and any daubs of it; winners that no longer qualify are revoked. Clearing a winner lets the admin pick again.
 - Tickets are tied to the browser session cookie plus the client IP. Clearing cookies or using a different browser creates a new player with new tickets.

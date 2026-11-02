@@ -57,12 +57,12 @@ mod tests {
         state.game.claims.push(Claim {
             id: "C-12345678".to_string(),
             player_id: "P-ABCDEF12".to_string(),
-            category: Category::Row,
+            category: Category::Row1,
             at: 1_700_000_000_001,
             status: ClaimStatus::Pending,
             reason: None,
         });
-        state.game.winners.row = Some("C-12345678".to_string());
+        state.game.winners.row1 = Some("C-12345678".to_string());
 
         save(&state, &dir).unwrap();
         let loaded = load(&dir);
@@ -71,8 +71,8 @@ mod tests {
         assert_eq!(loaded.game.called.len(), 1);
         assert_eq!(loaded.game.called[0].n, 42);
         assert_eq!(loaded.game.claims.len(), 1);
-        assert_eq!(loaded.game.winners.row, state.game.winners.row);
-        assert_eq!(loaded.categories.row, state.categories.row);
+        assert_eq!(loaded.game.winners.row1, state.game.winners.row1);
+        assert_eq!(loaded.categories.row1, state.categories.row1);
 
         fs::remove_dir_all(&dir).unwrap();
     }

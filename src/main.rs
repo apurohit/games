@@ -10,13 +10,14 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use model::{random_hex, State};
+use model::{random_hex, Categories, State, CATEGORY_SCHEMA};
 
 pub struct Config {
     pub player_password: String,
     pub admin_password: String,
     pub session_secret: String,
     pub tickets_per_player: usize,
+    pub categories: Option<Categories>,
     pub trust_proxy: bool,
     pub cookie_secure: bool,
     pub data_dir: PathBuf,
@@ -54,11 +55,23 @@ fn config_from_env() -> Config {
         .unwrap_or(3000);
     let data_dir = PathBuf::from(env::var("DATA_DIR").unwrap_or_else(|_| "data".to_string()));
 
+    let categories = match env::var("CATEGORIES") {
+        Ok(value) if !value.trim().is_empty() => match Categories::from_csv(&value) {
+            Ok(categories) => Some(categories),
+            Err(err) => {
+                eprintln!("FATAL: invalid CATEGORIES: {err}");
+                std::process::exit(1);
+            }
+        },
+        _ => None,
+    };
+
     Config {
         player_password,
         admin_password,
         session_secret: String::new(),
         tickets_per_player,
+        categories,
         trust_proxy: env_flag("TRUST_PROXY"),
         cookie_secure: env_flag("COOKIE_SECURE"),
         data_dir,
@@ -93,6 +106,13 @@ async fn main() {
     }
 
     let mut state = store::load(&config.data_dir);
+    if state.category_schema < CATEGORY_SCHEMA {
+        state.categories = Categories::default();
+        state.category_schema = CATEGORY_SCHEMA;
+    }
+    if let Some(categories) = &config.categories {
+        state.categories = categories.clone();
+    }
     game::recalc_status(&mut state);
     config.session_secret = resolve_secret(&mut state, &config.data_dir);
     if let Err(err) = store::save(&state, &config.data_dir) {

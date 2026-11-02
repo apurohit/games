@@ -4,8 +4,18 @@
   const $ = (id) => document.getElementById(id);
   const CATEGORIES = [
     { key: 'jaldi5', label: 'Quick 5 (Jaldi 5)' },
-    { key: 'row', label: 'Row' },
-    { key: 'column', label: 'Column' },
+    { key: 'row1', label: 'Row 1' },
+    { key: 'row2', label: 'Row 2' },
+    { key: 'row3', label: 'Row 3' },
+    { key: 'row4', label: 'Row 4' },
+    { key: 'row5', label: 'Row 5' },
+    { key: 'col1', label: 'Column B' },
+    { key: 'col2', label: 'Column I' },
+    { key: 'col3', label: 'Column N' },
+    { key: 'col4', label: 'Column G' },
+    { key: 'col5', label: 'Column O' },
+    { key: 'diagdown', label: 'Diagonal ↘' },
+    { key: 'diagup', label: 'Diagonal ↗' },
     { key: 'fullhouse', label: 'Full House' },
   ];
   const GROUPS = [
@@ -97,7 +107,15 @@
     }).join('');
   }
 
+  let togglesBuilt = false;
+
   function renderCategories() {
+    if (!togglesBuilt) {
+      $('cat-toggles').innerHTML = CATEGORIES.map((category) => (
+        `<label><input id="cat-${category.key}" type="checkbox"> ${esc(category.label)}</label>`
+      )).join('');
+      togglesBuilt = true;
+    }
     if (catDirty) return;
     for (const category of CATEGORIES) {
       $(`cat-${category.key}`).checked = state.settings.categories[category.key];
@@ -242,11 +260,9 @@
   $('call-next').addEventListener('click', () => post('/api/admin/call'));
   $('undo-call').addEventListener('click', () => post('/api/admin/undo-call'));
 
-  for (const category of CATEGORIES) {
-    $(`cat-${category.key}`).addEventListener('change', () => {
-      catDirty = true;
-    });
-  }
+  $('cat-toggles').addEventListener('change', () => {
+    catDirty = true;
+  });
 
   $('save-categories').addEventListener('click', async () => {
     const categories = {};
