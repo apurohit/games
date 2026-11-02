@@ -361,6 +361,28 @@ button.small {
   margin-bottom: 12px;
 }
 
+.trivia-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.trivia-choices .choice, #trivia-distribution .choice { justify-content: flex-start; min-height: 56px; text-align: left; padding: 12px 14px; font-size: 16px; font-weight: 600; background: var(--card-soft); border: 1px solid var(--border); border-radius: 10px; color: var(--text); }
+.trivia-choices .choice.selected { border-color: var(--accent); color: var(--accent); }
+.trivia-choices .choice.correct, #trivia-distribution .choice.correct { border-color: var(--success); color: var(--success); }
+.trivia-choices .choice.wrong { border-color: var(--danger); color: var(--danger); }
+.trivia-choices .choice:disabled { opacity: 1; }
+.choice-letter { display: inline-block; width: 1.3em; font-weight: 800; color: var(--muted); }
+.choice .count { float: right; font-variant-numeric: tabular-nums; }
+#trivia-distribution { display: grid; gap: 8px; margin: 12px 0; }
+.trivia-timer { font-variant-numeric: tabular-nums; margin-bottom: 8px; }
+.trivia-result { font-variant-numeric: tabular-nums; display: grid; gap: 4px; }
+.trivia-actions { margin-top: 12px; }
+
+select {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card-soft);
+  color: var(--text);
+  font-size: 16px;
+}
+
 .claim-buttons button {
   margin: 0 10px 10px 0;
 }

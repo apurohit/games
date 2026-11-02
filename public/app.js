@@ -33,6 +33,9 @@
   let toastTimer = null;
   let hintNumbers = null;
   let hintTimer = null;
+  let triviaTimer = null;
+
+  const difficultyLabel = (value) => (value ? value.charAt(0).toUpperCase() + value.slice(1) : '');
 
   const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -233,6 +236,101 @@
     banner.hidden = false;
   }
 
+  function stopTriviaTimer() {
+    if (triviaTimer) {
+      clearInterval(triviaTimer);
+      triviaTimer = null;
+    }
+  }
+
+  function updateTriviaTimer(endsAt) {
+    const element = $('trivia-timer');
+    stopTriviaTimer();
+    if (!endsAt) {
+      element.hidden = true;
+      return;
+    }
+    element.hidden = false;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+      element.textContent = `${left}s`;
+      if (left === 0) {
+        stopTriviaTimer();
+        refresh();
+      }
+    };
+    tick();
+    triviaTimer = setInterval(tick, 250);
+  }
+
+  function renderTrivia() {
+    const trivia = state.trivia;
+    const card = $('trivia-card');
+    if (!trivia || !trivia.question) {
+      card.hidden = true;
+      stopTriviaTimer();
+      return;
+    }
+    card.hidden = false;
+    const question = trivia.question;
+    const choices = question.choices || [];
+    const result = trivia.result;
+    const revealed = trivia.phase === 'revealed' || trivia.phase === 'done';
+    const locked = trivia.myChoice !== null || trivia.phase !== 'answering';
+
+    $('trivia-category').textContent = question.difficulty
+      ? `${question.category} · ${difficultyLabel(question.difficulty)}`
+      : question.category;
+    $('trivia-progress').textContent = `${question.number} of ${question.total}`;
+    $('trivia-prompt').textContent = question.prompt;
+    updateTriviaTimer(trivia.phase === 'answering' ? question.endsAt : null);
+
+    $('trivia-choices').innerHTML = choices.map((choice, index) => {
+      const classes = ['choice'];
+      if (trivia.myChoice === index) classes.push('selected');
+      if (revealed && result) {
+        if (result.correct === index) classes.push('correct');
+        else if (trivia.myChoice === index) classes.push('wrong');
+      }
+      const disabled = locked ? 'disabled' : '';
+      return `<button type="button" class="${classes.join(' ')}" data-choice="${index}" ${disabled}><span class="choice-letter">${'ABCD'[index]}</span><span class="choice-text">${esc(choice)}</span></button>`;
+    }).join('');
+
+    const resultElement = $('trivia-result');
+    if (revealed && result) {
+      const counts = result.counts.map((count, index) => {
+        const mark = index === result.correct ? '<strong>' : '';
+        const close = index === result.correct ? '</strong>' : '';
+        return `${mark}${'ABCD'[index]} ${count}${close}`;
+      }).join(' · ');
+      const quickest = result.quickest
+        ? `Fastest correct: ${esc(result.quickest.playerName || `#${result.quickest.playerId}`)} (${(result.quickest.elapsedMs / 1000).toFixed(1)}s)`
+        : 'No correct answers';
+      const own = result.myCorrect === null
+        ? ''
+        : `<div>${result.myCorrect ? 'Your answer was correct.' : 'Your answer was wrong.'}</div>`;
+      resultElement.innerHTML = `<div>${counts}</div>${own}<div class="muted">${quickest}</div>`;
+      resultElement.hidden = false;
+    } else {
+      resultElement.hidden = true;
+      resultElement.innerHTML = '';
+    }
+
+    $('trivia-waiting').hidden = trivia.phase !== 'revealed';
+  }
+
+  function showGameKind() {
+    const trivia = state.kind === 'trivia';
+    $('game-kind').hidden = false;
+    $('game-kind').textContent = trivia ? 'Trivia' : 'Bingo';
+    for (const id of ['tickets', 'hint', 'claim-card', 'call-panel', 'numbers-card', 'winners-card']) {
+      $(id).hidden = trivia;
+    }
+    if (trivia) {
+      $('won-card').hidden = true;
+    }
+  }
+
   function render() {
     if (!state) return;
     const name = state.me.name;
@@ -244,12 +342,26 @@
     $('game-status').textContent = state.game.status;
     $('game-status').className = `status-pill ${state.game.status}`;
     renderBanner();
+    showGameKind();
 
     $('hint').disabled = !state.game.started;
     $('hint').classList.toggle('active', hintNumbers !== null);
 
     $('waiting').hidden = state.game.started;
     $('game-content').hidden = !state.game.started;
+
+    if (state.kind === 'trivia') {
+      if (state.game.started) {
+        renderTrivia();
+      } else {
+        $('trivia-card').hidden = true;
+        stopTriviaTimer();
+      }
+      return;
+    }
+
+    $('trivia-card').hidden = true;
+    stopTriviaTimer();
     if (!state.game.started) return;
 
     $('called-count').textContent = state.game.calledCount;
@@ -348,6 +460,24 @@
           ticketId: button.dataset.ticket,
           row: Number(button.dataset.row),
           col: Number(button.dataset.col),
+        }),
+      }));
+    } catch (error) {
+      toast(error.message);
+      refresh();
+    }
+  });
+
+  $('trivia-choices').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-choice]');
+    if (!button || button.disabled || !state || !state.trivia || !state.trivia.question) return;
+    button.disabled = true;
+    try {
+      applyState(await api('/api/trivia/answer', {
+        method: 'POST',
+        body: JSON.stringify({
+          question: state.trivia.question.number - 1,
+          choice: Number(button.dataset.choice),
         }),
       }));
     } catch (error) {

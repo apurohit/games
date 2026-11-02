@@ -48,6 +48,24 @@ pub enum ClaimStatus {
     Rejected,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GameKind {
+    #[default]
+    Bingo,
+    Trivia,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TriviaPhase {
+    #[default]
+    Idle,
+    Answering,
+    Revealed,
+    Done,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Category {
     #[serde(rename = "jaldi5")]
@@ -362,6 +380,70 @@ pub struct Claim {
     pub reason: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TriviaDifficulty {
+    Easy,
+    Medium,
+    Hard,
+}
+
+pub const TRIVIA_DIFFICULTIES: [TriviaDifficulty; 3] = [
+    TriviaDifficulty::Easy,
+    TriviaDifficulty::Medium,
+    TriviaDifficulty::Hard,
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TriviaConfig {
+    pub categories: Vec<String>,
+    pub difficulties: Vec<TriviaDifficulty>,
+    pub question_count: u8,
+    pub timed: bool,
+    pub seconds: u8,
+}
+
+impl Default for TriviaConfig {
+    fn default() -> Self {
+        TriviaConfig {
+            categories: Vec::new(),
+            difficulties: TRIVIA_DIFFICULTIES.to_vec(),
+            question_count: 10,
+            timed: true,
+            seconds: 15,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TriviaQuestion {
+    pub id: String,
+    pub category: String,
+    #[serde(default)]
+    pub difficulty: Option<TriviaDifficulty>,
+    pub prompt: String,
+    pub choices: [String; 4],
+    pub answer: u8,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TriviaAnswer {
+    pub choice: u8,
+    pub at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TriviaState {
+    pub config: TriviaConfig,
+    pub questions: Vec<TriviaQuestion>,
+    pub current: usize,
+    pub phase: TriviaPhase,
+    pub question_started_at: u64,
+    pub answers: Vec<BTreeMap<String, TriviaAnswer>>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Game {
     pub id: String,
@@ -370,6 +452,10 @@ pub struct Game {
     #[serde(default)]
     pub started: bool,
     pub status: Status,
+    #[serde(default)]
+    pub kind: GameKind,
+    #[serde(default)]
+    pub trivia: TriviaState,
     pub called: Vec<Call>,
     pub players: BTreeMap<String, Player>,
     pub claims: Vec<Claim>,
@@ -382,13 +468,15 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn new(number: u32, categories: Categories) -> Self {
+    pub fn new(number: u32, kind: GameKind, categories: Categories) -> Self {
         Game {
             id: random_game_id(),
             number,
             started_at: now_ms(),
             started: false,
             status: Status::Active,
+            kind,
+            trivia: TriviaState::default(),
             called: Vec::new(),
             players: BTreeMap::new(),
             claims: Vec::new(),

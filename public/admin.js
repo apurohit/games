@@ -34,6 +34,9 @@
   let lastSpoken = null;
   let toastTimer = null;
   let catDirty = false;
+  let triviaDirty = false;
+  let triviaTogglesKey = '';
+  let triviaTimer = null;
   let audioEnabled = false;
   try {
     selectedId = localStorage.getItem('bingo.selectedGame');
@@ -124,6 +127,10 @@
     $('games-list').innerHTML = games.map((game) => {
       const selected = game.id === state.selectedId;
       const status = game.started ? game.status : 'lobby';
+      const kind = game.kind === 'trivia' ? 'Trivia' : 'Bingo';
+      const progress = game.kind === 'trivia'
+        ? `Q ${game.currentQuestion}/${game.questionCount}`
+        : `${game.calledCount} called`;
       const password = !game.hasPassword && game.status !== 'finished'
         ? ' <span class="badge">password not set</span>'
         : '';
@@ -134,7 +141,7 @@
         ? ''
         : `<button type="button" class="small ghost" data-password="${esc(game.id)}">${game.hasPassword ? 'Change password' : 'Set password'}</button>`;
       const players = `${game.players} player${game.players === 1 ? '' : 's'}`;
-      return `<li><strong>Game ${game.number}</strong> <span class="muted">${esc(game.id)}</span> <span class="status-pill">${esc(status)}</span> <span class="muted">${players} · ${game.calledCount} called</span>${password} ${select} ${passwordButton} <button type="button" class="small danger" data-close="${esc(game.id)}">Close</button></li>`;
+      return `<li><strong>Game ${game.number}</strong> <span class="muted">${esc(game.id)}</span> <span class="status-pill">${esc(status)}</span> <span class="muted">${kind} · ${players} · ${progress}</span>${password} ${select} ${passwordButton} <button type="button" class="small danger" data-close="${esc(game.id)}">Close</button></li>`;
     }).join('');
   }
 
@@ -225,7 +232,10 @@
         const logout = canLogout
           ? ` <button type="button" class="small ghost" data-logout="${esc(player.id)}">Force logout</button>`
           : '';
-        return `<li>${playerLabel(player.name, player.id)} <span class="muted">${player.tickets} ticket${player.tickets === 1 ? '' : 's'}</span>${logout}</li>`;
+        const tickets = state.game.kind === 'trivia'
+          ? ''
+          : ` <span class="muted">${player.tickets} ticket${player.tickets === 1 ? '' : 's'}</span>`;
+        return `<li>${playerLabel(player.name, player.id)}${tickets}${logout}</li>`;
       }).join('')
       : '<li class="muted">No players yet.</li>';
   }
@@ -248,6 +258,120 @@
     banner.hidden = false;
   }
 
+  function stopTriviaTimer() {
+    if (triviaTimer) {
+      clearInterval(triviaTimer);
+      triviaTimer = null;
+    }
+  }
+
+  function startCountdown(elementId, endsAt, active) {
+    const element = $(elementId);
+    stopTriviaTimer();
+    if (!active || !endsAt) {
+      element.hidden = true;
+      return;
+    }
+    element.hidden = false;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+      element.textContent = `${left}s`;
+      if (left === 0) {
+        stopTriviaTimer();
+        refresh();
+      }
+    };
+    tick();
+    triviaTimer = setInterval(tick, 250);
+  }
+
+  function triviaFormConfig() {
+    const categories = [...$('trivia-cat-toggles').querySelectorAll('input[type=checkbox]')]
+      .filter((input) => input.checked)
+      .map((input) => input.value);
+    const difficulties = [...$('trivia-difficulty-toggles').querySelectorAll('input[type=checkbox]')]
+      .filter((input) => input.checked)
+      .map((input) => input.value);
+    return {
+      categories,
+      difficulties,
+      questionCount: Number($('trivia-question-count').value),
+      timed: $('trivia-timed').checked,
+      seconds: Number($('trivia-seconds').value),
+    };
+  }
+
+  function difficultyLabel(value) {
+    return value ? value.charAt(0).toUpperCase() + value.slice(1) : '';
+  }
+
+  function renderTriviaSetup(trivia) {
+    if (!trivia) return;
+    const categories = state.triviaCategories || [];
+    const difficulties = state.triviaDifficulties || [];
+    const key = `${categories.join('|')}|${difficulties.join('|')}`;
+    if (key !== triviaTogglesKey) {
+      $('trivia-cat-toggles').innerHTML = categories.map((name) => (
+        `<label><input type="checkbox" value="${esc(name)}"> ${esc(name)}</label>`
+      )).join('');
+      $('trivia-difficulty-toggles').innerHTML = difficulties.map((name) => (
+        `<label><input type="checkbox" value="${esc(name)}"> ${esc(difficultyLabel(name))}</label>`
+      )).join('');
+      triviaTogglesKey = key;
+      triviaDirty = false;
+    }
+    if (!triviaDirty) {
+      for (const input of $('trivia-cat-toggles').querySelectorAll('input[type=checkbox]')) {
+        input.checked = trivia.config.categories.includes(input.value);
+      }
+      for (const input of $('trivia-difficulty-toggles').querySelectorAll('input[type=checkbox]')) {
+        input.checked = trivia.config.difficulties.includes(input.value);
+      }
+      $('trivia-question-count').value = trivia.config.questionCount;
+      $('trivia-timed').checked = trivia.config.timed;
+      $('trivia-seconds').value = trivia.config.seconds;
+    }
+  }
+
+  function renderTriviaConsole(trivia) {
+    if (!trivia) return;
+    const question = trivia.question;
+    const result = trivia.result;
+    const revealed = trivia.phase === 'revealed' || trivia.phase === 'done';
+    if (!question) {
+      $('trivia-console').hidden = true;
+      stopTriviaTimer();
+      return;
+    }
+    $('trivia-console').hidden = false;
+    $('trivia-progress').textContent = `${question.number}/${question.total}`;
+    $('trivia-category').textContent = question.difficulty
+      ? `${question.category} · ${difficultyLabel(question.difficulty)}`
+      : question.category;
+    $('trivia-prompt').textContent = question.prompt;
+    $('trivia-answer-count').textContent =
+      `${question.answerCount} of ${trivia.playerCount} players answered`;
+    startCountdown('trivia-timer-admin', question.endsAt, trivia.phase === 'answering');
+
+    if (revealed && result) {
+      $('trivia-distribution').innerHTML = result.counts.map((count, index) => (
+        `<div class="choice ${index === result.correct ? 'correct' : ''}"><span class="choice-letter">${'ABCD'[index]}</span>${esc(question.choices[index])}<span class="count">${count}</span></div>`
+      )).join('');
+      const quickest = result.quickest
+        ? `⚡ Fastest correct: ${esc(result.quickest.playerName || `#${result.quickest.playerId}`)} (${(result.quickest.elapsedMs / 1000).toFixed(1)}s)`
+        : 'No correct answers yet';
+      $('trivia-quickest').textContent = quickest;
+    } else {
+      $('trivia-distribution').innerHTML = '';
+      $('trivia-quickest').textContent = '';
+    }
+
+    $('reveal-question').disabled = trivia.phase !== 'answering';
+    $('next-question').disabled = trivia.phase !== 'revealed';
+    $('next-question').textContent =
+      question.number === question.total ? 'Finish game' : 'Next question';
+  }
+
   function render() {
     if (!state) return;
     renderGames();
@@ -266,6 +390,27 @@
     $('admin-status').className = `status-pill ${started ? game.status : 'active'}`;
     $('admin-player-count').textContent = game.players.length;
     renderBanner();
+
+    if (game.kind === 'trivia') {
+      $('call-panel').hidden = true;
+      $('categories-card').hidden = true;
+      $('admin-game-content').hidden = true;
+      $('history-card').hidden = true;
+      $('trivia-config-card').hidden = started;
+      $('trivia-console').hidden = !started;
+      renderPlayers();
+      if (started) {
+        renderTriviaConsole(game.trivia);
+      } else {
+        stopTriviaTimer();
+        renderTriviaSetup(game.trivia);
+      }
+      return;
+    }
+
+    $('trivia-config-card').hidden = true;
+    $('trivia-console').hidden = true;
+    stopTriviaTimer();
     $('start-controls').hidden = started;
     $('call-controls').hidden = !started;
     $('call-panel').hidden = started && terminal;
@@ -310,7 +455,10 @@
     } catch (_) {
       // Storage may be unavailable; selection still works for this session.
     }
-    if (gameChanged) catDirty = false;
+    if (gameChanged) {
+      catDirty = false;
+      triviaDirty = false;
+    }
     showApp();
     render();
 
@@ -379,6 +527,46 @@
 
   $('call-next').addEventListener('click', () => post('/call'));
   $('undo-call').addEventListener('click', () => post('/undo-call'));
+  $('reveal-question').addEventListener('click', () => post('/reveal'));
+  $('next-question').addEventListener('click', () => post('/next-question'));
+
+  for (const id of ['trivia-question-count', 'trivia-timed', 'trivia-seconds']) {
+    $(id).addEventListener('input', () => { triviaDirty = true; });
+    $(id).addEventListener('change', () => { triviaDirty = true; });
+  }
+  $('trivia-cat-toggles').addEventListener('change', () => { triviaDirty = true; });
+  $('trivia-difficulty-toggles').addEventListener('change', () => { triviaDirty = true; });
+
+  $('save-trivia-config').addEventListener('click', async () => {
+    try {
+      const next = await api(gamePath('/trivia'), {
+        method: 'POST',
+        body: JSON.stringify(triviaFormConfig()),
+      });
+      triviaDirty = false;
+      applyState(next);
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+
+  $('start-trivia-game').addEventListener('click', async () => {
+    $('start-trivia-game').disabled = true;
+    try {
+      await api(gamePath('/trivia'), {
+        method: 'POST',
+        body: JSON.stringify(triviaFormConfig()),
+      });
+      const next = await api(gamePath('/start'), { method: 'POST' });
+      triviaDirty = false;
+      applyState(next);
+    } catch (error) {
+      toast(error.message);
+      refresh();
+    } finally {
+      $('start-trivia-game').disabled = false;
+    }
+  });
 
   $('call-audio').checked = audioEnabled;
   $('call-audio').addEventListener('change', (event) => {
@@ -514,7 +702,7 @@
     try {
       const next = await api('/api/admin/games', {
         method: 'POST',
-        body: JSON.stringify({ password: input.value }),
+        body: JSON.stringify({ password: input.value, kind: $('new-game-kind').value }),
       });
       input.value = '';
       catDirty = false;

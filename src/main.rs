@@ -4,6 +4,7 @@ mod game;
 mod model;
 mod routes;
 mod store;
+mod trivia;
 
 use std::env;
 use std::net::SocketAddr;
@@ -26,6 +27,7 @@ pub struct Config {
 pub struct AppState {
     pub state: Mutex<State>,
     pub config: Config,
+    pub bank: crate::trivia::QuestionBank,
 }
 
 fn env_flag(name: &str) -> bool {
@@ -106,6 +108,13 @@ async fn main() {
     for game in &mut state.games {
         game::recalc_status(game);
     }
+    let bank = match trivia::load(&config.data_dir) {
+        Ok(bank) => bank,
+        Err(err) => {
+            eprintln!("FATAL: trivia bank: {err}");
+            std::process::exit(1);
+        }
+    };
     config.session_secret = resolve_secret(&mut state, &config.data_dir);
     if let Err(err) = store::save(&state, &config.data_dir) {
         eprintln!("could not persist initial state: {err}");
@@ -124,6 +133,7 @@ async fn main() {
     let state = Arc::new(AppState {
         state: Mutex::new(state),
         config,
+        bank,
     });
     let app = routes::build_router(state.clone());
 

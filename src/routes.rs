@@ -11,10 +11,12 @@ use crate::assets;
 use crate::auth::{self, ApiError, SessionId};
 use crate::game;
 use crate::model::{
-    Call, Categories, Category, Claim, Game, GameArchive, Player, State as GameState, Status,
-    Ticket, CATEGORY_ORDER,
+    Call, Categories, Category, Claim, Game, GameArchive, GameKind, Player, State as GameState,
+    Status, Ticket, TriviaConfig, TriviaDifficulty, TriviaPhase, TRIVIA_DIFFICULTIES,
+    CATEGORY_ORDER,
 };
 use crate::store;
+use crate::trivia;
 use crate::AppState;
 
 #[derive(Serialize)]
@@ -54,6 +56,7 @@ struct GameView {
     status: Status,
     started: bool,
     started_at: u64,
+    kind: GameKind,
     called: Vec<CallView>,
     called_count: usize,
     last_call: Option<CallView>,
@@ -67,10 +70,12 @@ struct GameAdminView {
     status: Status,
     started: bool,
     started_at: u64,
+    kind: GameKind,
     called: Vec<CallView>,
     called_count: usize,
     last_call: Option<CallView>,
     players: Vec<PlayerView>,
+    trivia: Option<TriviaAdminView>,
 }
 
 #[derive(Serialize)]
@@ -89,7 +94,9 @@ struct PastGameView {
     status: Status,
     started_at: u64,
     ended_at: u64,
+    kind: GameKind,
     called_count: usize,
+    question_count: usize,
     players: Vec<PlayerView>,
     claims: Vec<ClaimView>,
     winners: WinnersView,
@@ -127,6 +134,66 @@ struct WinnerView {
 type WinnersView = std::collections::BTreeMap<&'static str, WinnerView>;
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QuickestView {
+    player_id: String,
+    player_name: Option<String>,
+    at: u64,
+    elapsed_ms: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TriviaQuestionView {
+    number: usize,
+    total: usize,
+    category: String,
+    difficulty: Option<TriviaDifficulty>,
+    prompt: String,
+    choices: [String; 4],
+    ends_at: Option<u64>,
+    answer_count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TriviaResultView {
+    correct: u8,
+    counts: [usize; 4],
+    quickest: Option<QuickestView>,
+    my_correct: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TriviaConfigView {
+    categories: Vec<String>,
+    difficulties: Vec<TriviaDifficulty>,
+    question_count: u8,
+    timed: bool,
+    seconds: u8,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TriviaPlayerView {
+    phase: TriviaPhase,
+    question: Option<TriviaQuestionView>,
+    my_choice: Option<u8>,
+    result: Option<TriviaResultView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TriviaAdminView {
+    config: TriviaConfigView,
+    phase: TriviaPhase,
+    question: Option<TriviaQuestionView>,
+    result: Option<TriviaResultView>,
+    player_count: usize,
+}
+
+#[derive(Serialize)]
 struct SettingsView {
     categories: Categories,
 }
@@ -146,6 +213,8 @@ struct PlayerState {
     game: GameView,
     settings: SettingsView,
     winners: WinnersView,
+    kind: GameKind,
+    trivia: Option<TriviaPlayerView>,
     me: MeView,
 }
 
@@ -157,8 +226,11 @@ struct GameSummary {
     status: Status,
     started: bool,
     started_at: u64,
+    kind: GameKind,
     players: usize,
     called_count: usize,
+    question_count: usize,
+    current_question: usize,
     has_password: bool,
 }
 
@@ -172,6 +244,8 @@ struct AdminState {
     winners: WinnersView,
     claims: Vec<ClaimView>,
     remaining: usize,
+    trivia_categories: Vec<String>,
+    trivia_difficulties: Vec<TriviaDifficulty>,
 }
 
 fn game_view(game: &Game) -> GameView {
@@ -181,10 +255,107 @@ fn game_view(game: &Game) -> GameView {
         status: game.status,
         started: game.started,
         started_at: game.started_at,
+        kind: game.kind,
         called: game.called.iter().map(CallView::from).collect(),
         called_count: game.called.len(),
         last_call: game.called.last().map(CallView::from),
     }
+}
+
+fn trivia_config_view(config: &TriviaConfig) -> TriviaConfigView {
+    TriviaConfigView {
+        categories: config.categories.clone(),
+        difficulties: config.difficulties.clone(),
+        question_count: config.question_count,
+        timed: config.timed,
+        seconds: config.seconds,
+    }
+}
+
+fn trivia_question_view(game: &Game) -> Option<TriviaQuestionView> {
+    let question = game.trivia.questions.get(game.trivia.current)?;
+    let ends_at = if game.trivia.config.timed {
+        Some(game.trivia.question_started_at + u64::from(game.trivia.config.seconds) * 1000)
+    } else {
+        None
+    };
+    Some(TriviaQuestionView {
+        number: game.trivia.current + 1,
+        total: game.trivia.questions.len(),
+        category: question.category.clone(),
+        difficulty: question.difficulty,
+        prompt: question.prompt.clone(),
+        choices: question.choices.clone(),
+        ends_at,
+        answer_count: game
+            .trivia
+            .answers
+            .get(game.trivia.current)
+            .map(|answers| answers.len())
+            .unwrap_or(0),
+    })
+}
+
+fn quickest_view(game: &Game) -> Option<QuickestView> {
+    let (key, at) = trivia::quickest_correct(game)?;
+    let player = game.players.get(key)?;
+    Some(QuickestView {
+        player_id: player.id.clone(),
+        player_name: player.name.clone(),
+        at,
+        elapsed_ms: at.saturating_sub(game.trivia.question_started_at),
+    })
+}
+
+fn trivia_result_view(game: &Game, my_choice: Option<u8>) -> Option<TriviaResultView> {
+    if !matches!(
+        game.trivia.phase,
+        TriviaPhase::Revealed | TriviaPhase::Done
+    ) {
+        return None;
+    }
+    let question = game.trivia.questions.get(game.trivia.current)?;
+    Some(TriviaResultView {
+        correct: question.answer,
+        counts: trivia::counts(game),
+        quickest: quickest_view(game),
+        my_correct: my_choice.map(|choice| choice == question.answer),
+    })
+}
+
+fn build_trivia_player_view(game: &Game, player_key: &str) -> Option<TriviaPlayerView> {
+    if game.kind != GameKind::Trivia || game.trivia.phase == TriviaPhase::Idle {
+        return None;
+    }
+    let my_choice = game
+        .trivia
+        .answers
+        .get(game.trivia.current)
+        .and_then(|answers| answers.get(player_key))
+        .map(|answer| answer.choice);
+    Some(TriviaPlayerView {
+        phase: game.trivia.phase,
+        question: trivia_question_view(game),
+        my_choice,
+        result: trivia_result_view(game, my_choice),
+    })
+}
+
+fn build_trivia_admin_view(game: &Game) -> Option<TriviaAdminView> {
+    if game.kind != GameKind::Trivia {
+        return None;
+    }
+    Some(TriviaAdminView {
+        config: trivia_config_view(&game.trivia.config),
+        phase: game.trivia.phase,
+        question: if game.trivia.phase == TriviaPhase::Idle {
+            None
+        } else {
+            trivia_question_view(game)
+        },
+        result: trivia_result_view(game, None),
+        player_count: game.players.len(),
+    })
 }
 
 fn player_name(game: &Game, player_id: &str) -> Option<String> {
@@ -236,13 +407,15 @@ fn claim_view(game: &Game, claim: &Claim) -> ClaimView {
     }
 }
 
-fn build_player_state(game: &Game, player: &Player) -> PlayerState {
+fn build_player_state(game: &Game, player: &Player, player_key: &str) -> PlayerState {
     PlayerState {
         game: game_view(game),
         settings: SettingsView {
             categories: game.categories.clone(),
         },
         winners: winners_view(game),
+        kind: game.kind,
+        trivia: build_trivia_player_view(game, player_key),
         me: MeView {
             id: player.id.clone(),
             name: player.name.clone(),
@@ -278,7 +451,9 @@ fn past_game_view(archive: &GameArchive) -> PastGameView {
         status: archive.game.status,
         started_at: archive.game.started_at,
         ended_at: archive.archived_at,
+        kind: archive.game.kind,
         called_count: archive.game.called.len(),
+        question_count: archive.game.trivia.questions.len(),
         players: player_views(&archive.game),
         claims: archive
             .game
@@ -300,8 +475,15 @@ fn game_summaries(state: &GameState) -> Vec<GameSummary> {
             status: game.status,
             started: game.started,
             started_at: game.started_at,
+            kind: game.kind,
             players: game.players.len(),
             called_count: game.called.len(),
+            question_count: game.trivia.questions.len(),
+            current_question: if game.kind == GameKind::Trivia && game.started {
+                game.trivia.current + 1
+            } else {
+                0
+            },
             has_password: !game.password_hash.is_empty(),
         })
         .collect();
@@ -313,7 +495,11 @@ fn game_summaries(state: &GameState) -> Vec<GameSummary> {
     games
 }
 
-fn build_admin_state(state: &GameState, selected: Option<&str>) -> AdminState {
+fn build_admin_state(
+    state: &GameState,
+    selected: Option<&str>,
+    trivia_categories: &[String],
+) -> AdminState {
     let games = game_summaries(state);
     let selected_id = selected
         .filter(|id| state.games.iter().any(|game| game.id == *id))
@@ -332,10 +518,12 @@ fn build_admin_state(state: &GameState, selected: Option<&str>) -> AdminState {
                 status: game.status,
                 started: game.started,
                 started_at: game.started_at,
+                kind: game.kind,
                 called: game.called.iter().map(CallView::from).collect(),
                 called_count: game.called.len(),
                 last_call: game.called.last().map(CallView::from),
                 players: player_views(game),
+                trivia: build_trivia_admin_view(game),
             }),
             settings: SettingsView {
                 categories: game.categories.clone(),
@@ -347,6 +535,8 @@ fn build_admin_state(state: &GameState, selected: Option<&str>) -> AdminState {
                 .map(|claim| claim_view(game, claim))
                 .collect(),
             remaining: 75usize.saturating_sub(game.called.len()),
+            trivia_categories: trivia_categories.to_vec(),
+            trivia_difficulties: TRIVIA_DIFFICULTIES.to_vec(),
         },
         None => AdminState {
             games,
@@ -358,8 +548,23 @@ fn build_admin_state(state: &GameState, selected: Option<&str>) -> AdminState {
             winners: WinnersView::new(),
             claims: Vec::new(),
             remaining: 0,
+            trivia_categories: trivia_categories.to_vec(),
+            trivia_difficulties: TRIVIA_DIFFICULTIES.to_vec(),
         },
     }
+}
+
+fn tick_game(app: &AppState, state: &mut GameState, game_id: &str) -> Result<(), ApiError> {
+    let changed = state
+        .games
+        .iter_mut()
+        .find(|game| game.id == game_id)
+        .map(trivia::tick)
+        .unwrap_or(false);
+    if changed {
+        persist(app, state)?;
+    }
+    Ok(())
 }
 
 fn persist(app: &AppState, state: &GameState) -> Result<(), ApiError> {
@@ -575,8 +780,9 @@ async fn player_state(
     let (game_id, key, ip) = player_identity(&app, &headers, &sid, addr)?;
     let mut state = app.state.lock().expect("state lock");
     ensure_player_persisted(&app, &mut state, &game_id, &key, &ip)?;
+    tick_game(&app, &mut state, &game_id)?;
     let (game, player) = player_in_game(&state, &game_id, &key)?;
-    Ok(Json(build_player_state(game, player)))
+    Ok(Json(build_player_state(game, player, &key)))
 }
 
 #[derive(Deserialize)]
@@ -600,6 +806,7 @@ async fn daub(
 
     {
         let game = game::get_game_mut(&mut state, &game_id)?;
+        game::require_kind(game, GameKind::Bingo)?;
 
         if !game.started {
             return Err(ApiError::conflict("Game has not started"));
@@ -647,7 +854,7 @@ async fn daub(
 
     persist(&app, &state)?;
     let (game, player) = player_in_game(&state, &game_id, &key)?;
-    Ok(Json(build_player_state(game, player)))
+    Ok(Json(build_player_state(game, player, &key)))
 }
 
 #[derive(Deserialize)]
@@ -670,6 +877,7 @@ async fn claim(
     ensure_player_persisted(&app, &mut state, &game_id, &key, &ip)?;
     let claim = {
         let game = game::get_game_mut(&mut state, &game_id)?;
+        game::require_kind(game, GameKind::Bingo)?;
         game::add_claim(game, &key, category)?
     };
     persist(&app, &state)?;
@@ -681,7 +889,7 @@ async fn claim(
         claim.category.label(),
         game.number
     );
-    Ok(Json(build_player_state(game, player)))
+    Ok(Json(build_player_state(game, player, &key)))
 }
 
 #[derive(Deserialize)]
@@ -695,31 +903,74 @@ struct PasswordBody {
     password: String,
 }
 
+#[derive(Deserialize)]
+struct CreateGameBody {
+    password: String,
+    #[serde(default)]
+    kind: GameKind,
+}
+
 async fn admin_state(
     AxumState(app): AxumState<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<AdminStateQuery>,
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
-    let state = app.state.lock().expect("state lock");
-    Ok(Json(build_admin_state(&state, query.game.as_deref())))
+    let mut state = app.state.lock().expect("state lock");
+    let selected_id = query
+        .game
+        .as_deref()
+        .filter(|id| state.games.iter().any(|game| game.id == *id))
+        .map(str::to_string)
+        .or_else(|| {
+            state
+                .games
+                .iter()
+                .max_by_key(|game| (game.started_at, game.number))
+                .map(|game| game.id.clone())
+        })
+        .unwrap_or_default();
+    if !selected_id.is_empty() {
+        tick_game(&app, &mut state, &selected_id)?;
+    }
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&selected_id),
+        &app.bank.categories,
+    )))
 }
 
 async fn admin_create_game(
     AxumState(app): AxumState<Arc<AppState>>,
     headers: HeaderMap,
-    Json(body): Json<PasswordBody>,
+    Json(body): Json<CreateGameBody>,
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
+    if body.kind == GameKind::Trivia && app.bank.questions.is_empty() {
+        return Err(ApiError::bad("No trivia questions are configured"));
+    }
     let categories = app.config.categories.clone().unwrap_or_default();
     let mut state = app.state.lock().expect("state lock");
     let (game_id, number) = {
-        let game = game::create_game(&mut state, &body.password, categories)?;
+        let game = game::create_game(&mut state, &body.password, body.kind, categories)?;
+        if body.kind == GameKind::Trivia {
+            game.trivia.config = TriviaConfig {
+                categories: app.bank.categories.clone(),
+                difficulties: TRIVIA_DIFFICULTIES.to_vec(),
+                question_count: app.bank.questions.len().min(10) as u8,
+                timed: true,
+                seconds: 15,
+            };
+        }
         (game.id.clone(), game.number)
     };
     persist(&app, &state)?;
     println!("[bingo] Game created — game {number} ({game_id})");
-    Ok(Json(build_admin_state(&state, Some(&game_id))))
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
 }
 
 async fn admin_set_password(
@@ -732,7 +983,7 @@ async fn admin_set_password(
     let mut state = app.state.lock().expect("state lock");
     game::set_game_password(&mut state, &game_id, &body.password)?;
     persist(&app, &state)?;
-    Ok(Json(build_admin_state(&state, Some(&game_id))))
+    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
 }
 
 async fn admin_close_game(
@@ -761,7 +1012,7 @@ async fn admin_close_game(
         "[bingo] Game closed — game {} ({})",
         removed.number, removed.id
     );
-    Ok(Json(build_admin_state(&state, None)))
+    Ok(Json(build_admin_state(&state, None, &app.bank.categories)))
 }
 
 async fn admin_start(
@@ -773,12 +1024,15 @@ async fn admin_start(
     let mut state = app.state.lock().expect("state lock");
     let number = {
         let game = game::get_game_mut(&mut state, &game_id)?;
-        game::start_game(game)?;
+        match game.kind {
+            GameKind::Bingo => game::start_game(game)?,
+            GameKind::Trivia => trivia::start_game(game, &app.bank)?,
+        }
         game.number
     };
     persist(&app, &state)?;
     println!("[bingo] Game started — game {number} ({game_id})");
-    Ok(Json(build_admin_state(&state, Some(&game_id))))
+    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
 }
 
 async fn admin_call(
@@ -790,11 +1044,12 @@ async fn admin_call(
     let mut state = app.state.lock().expect("state lock");
     let call = {
         let game = game::get_game_mut(&mut state, &game_id)?;
+        game::require_kind(game, GameKind::Bingo)?;
         game::call_next(game)?
     };
     persist(&app, &state)?;
     println!("[bingo] Number called — {} {}", letter(call.n), call.n);
-    Ok(Json(build_admin_state(&state, Some(&game_id))))
+    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
 }
 
 async fn admin_undo_call(
@@ -806,6 +1061,7 @@ async fn admin_undo_call(
     let mut state = app.state.lock().expect("state lock");
     let reactivated = {
         let game = game::get_game_mut(&mut state, &game_id)?;
+        game::require_kind(game, GameKind::Bingo)?;
         let was_finished = game.status == Status::Finished;
         game::undo_last_call(game)?;
         was_finished && game.status == Status::Active
@@ -814,7 +1070,7 @@ async fn admin_undo_call(
         game::release_conflicting_password(&mut state, &game_id);
     }
     persist(&app, &state)?;
-    Ok(Json(build_admin_state(&state, Some(&game_id))))
+    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
 }
 
 async fn admin_confirm_winner(
@@ -826,6 +1082,7 @@ async fn admin_confirm_winner(
     let mut state = app.state.lock().expect("state lock");
     let (finished, number) = {
         let game = game::get_game_mut(&mut state, &game_id)?;
+        game::require_kind(game, GameKind::Bingo)?;
         game::confirm_winner(game, &claim_id)?;
         (game.status == Status::Finished, game.number)
     };
@@ -845,7 +1102,7 @@ async fn admin_confirm_winner(
         }
         println!("[bingo] Game finished — game {number} ({game_id})");
     }
-    Ok(Json(build_admin_state(&state, Some(&game_id))))
+    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
 }
 
 async fn admin_clear_winner(
@@ -859,6 +1116,7 @@ async fn admin_clear_winner(
     let mut state = app.state.lock().expect("state lock");
     let reactivated = {
         let game = game::get_game_mut(&mut state, &game_id)?;
+        game::require_kind(game, GameKind::Bingo)?;
         let was_finished = game.status == Status::Finished;
         game::clear_winner(game, category)?;
         was_finished && game.status == Status::Active
@@ -867,7 +1125,7 @@ async fn admin_clear_winner(
         game::release_conflicting_password(&mut state, &game_id);
     }
     persist(&app, &state)?;
-    Ok(Json(build_admin_state(&state, Some(&game_id))))
+    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
 }
 
 async fn admin_categories(
@@ -880,10 +1138,135 @@ async fn admin_categories(
     let mut state = app.state.lock().expect("state lock");
     {
         let game = game::get_game_mut(&mut state, &game_id)?;
+        game::require_kind(game, GameKind::Bingo)?;
         game::set_categories(game, categories)?;
     }
     persist(&app, &state)?;
-    Ok(Json(build_admin_state(&state, Some(&game_id))))
+    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
+}
+
+#[derive(Deserialize)]
+struct TriviaConfigBody {
+    categories: Vec<String>,
+    difficulties: Vec<TriviaDifficulty>,
+    #[serde(rename = "questionCount")]
+    question_count: u8,
+    timed: bool,
+    seconds: u8,
+}
+
+async fn admin_trivia_config(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+    Json(body): Json<TriviaConfigBody>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let mut state = app.state.lock().expect("state lock");
+    {
+        let game = game::get_game_mut(&mut state, &game_id)?;
+        trivia::set_config(
+            game,
+            TriviaConfig {
+                categories: body.categories,
+                difficulties: body.difficulties,
+                question_count: body.question_count,
+                timed: body.timed,
+                seconds: body.seconds,
+            },
+            &app.bank,
+        )?;
+    }
+    persist(&app, &state)?;
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
+}
+
+async fn admin_reveal(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let mut state = app.state.lock().expect("state lock");
+    {
+        let game = game::get_game_mut(&mut state, &game_id)?;
+        trivia::tick(game);
+        trivia::reveal(game)?;
+    }
+    persist(&app, &state)?;
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
+}
+
+async fn admin_next_question(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let mut state = app.state.lock().expect("state lock");
+    let (finished, number) = {
+        let game = game::get_game_mut(&mut state, &game_id)?;
+        trivia::tick(game);
+        let finished = trivia::next_question(game)?;
+        (finished, game.number)
+    };
+    persist(&app, &state)?;
+    if finished {
+        if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+            if let Err(err) = store::archive_game(game, &game.categories, &app.config.data_dir) {
+                eprintln!("could not archive finished game {}: {err}", game.id);
+            }
+        }
+        println!("[bingo] Game finished — game {number} ({game_id})");
+    }
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
+}
+
+#[derive(Deserialize)]
+struct TriviaAnswerBody {
+    question: usize,
+    choice: u8,
+}
+
+async fn trivia_answer(
+    AxumState(app): AxumState<Arc<AppState>>,
+    Extension(SessionId(sid)): Extension<SessionId>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<TriviaAnswerBody>,
+) -> Result<Json<PlayerState>, ApiError> {
+    let (game_id, key, ip) = player_identity(&app, &headers, &sid, addr)?;
+    let mut state = app.state.lock().expect("state lock");
+    ensure_player_persisted(&app, &mut state, &game_id, &key, &ip)?;
+
+    let revealed = {
+        let game = game::get_game_mut(&mut state, &game_id)?;
+        trivia::tick(game)
+    };
+    if revealed {
+        persist(&app, &state)?;
+        return Err(ApiError::conflict("Answering is closed"));
+    }
+
+    {
+        let game = game::get_game_mut(&mut state, &game_id)?;
+        trivia::answer(game, &key, body.question, body.choice)?;
+    }
+    persist(&app, &state)?;
+    let (game, player) = player_in_game(&state, &game_id, &key)?;
+    Ok(Json(build_player_state(game, player, &key)))
 }
 
 async fn admin_past_games(
@@ -916,7 +1299,7 @@ async fn admin_logout_player(
         game::logout_player(game, &player_id)?;
     }
     persist(&app, &state)?;
-    Ok(Json(build_admin_state(&state, Some(&game_id))))
+    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
 }
 
 async fn admin_logout_all_players(
@@ -931,7 +1314,7 @@ async fn admin_logout_all_players(
         game::logout_all_players(game)?;
     }
     persist(&app, &state)?;
-    Ok(Json(build_admin_state(&state, Some(&game_id))))
+    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
 }
 
 pub fn build_router(state: Arc<AppState>) -> axum::Router {
@@ -951,6 +1334,7 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
         .route("/api/state", get(player_state))
         .route("/api/daub", post(daub))
         .route("/api/claim", post(claim))
+        .route("/api/trivia/answer", post(trivia_answer))
         .route("/api/admin/login", post(admin_login))
         .route("/api/admin/logout", post(admin_logout))
         .route("/api/admin/state", get(admin_state))
@@ -961,6 +1345,15 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
         )
         .route("/api/admin/games/{gameId}/close", post(admin_close_game))
         .route("/api/admin/games/{gameId}/start", post(admin_start))
+        .route(
+            "/api/admin/games/{gameId}/trivia",
+            post(admin_trivia_config),
+        )
+        .route("/api/admin/games/{gameId}/reveal", post(admin_reveal))
+        .route(
+            "/api/admin/games/{gameId}/next-question",
+            post(admin_next_question),
+        )
         .route("/api/admin/games/{gameId}/call", post(admin_call))
         .route(
             "/api/admin/games/{gameId}/undo-call",

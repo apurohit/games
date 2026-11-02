@@ -32,6 +32,10 @@
       <section class="card" id="games-card">
         <h2>Games</h2>
         <form id="create-game-form" class="row">
+          <select id="new-game-kind">
+            <option value="bingo">Bingo</option>
+            <option value="trivia">Trivia</option>
+          </select>
           <input id="new-game-password" type="password" placeholder="Game password" autocomplete="new-password" maxlength="64" required>
           <button type="submit">Create game</button>
         </form>
@@ -45,7 +49,7 @@
           <div id="last-call" class="last-call no-call">—</div>
           <div id="start-controls">
             <p class="muted">Choose the prize categories, then start the game for everyone.</p>
-            <button id="start-game" type="button">Start Game</button>
+            <button id="start-game" type="button">Start Bingo Game</button>
           </div>
           <div id="call-controls" class="row" hidden>
             <button id="call-next" type="button">Call next number</button>
@@ -60,6 +64,35 @@
           <button id="save-categories" type="button">Save categories</button>
         </section>
       </div>
+
+      <section class="card" id="trivia-config-card" hidden>
+        <h2>Trivia setup</h2>
+        <div id="trivia-cat-toggles" class="toggles"></div>
+        <div id="trivia-difficulty-toggles" class="toggles"></div>
+        <div class="row trivia-actions">
+          <label>Questions <input id="trivia-question-count" type="number" min="1" max="50" value="10"></label>
+          <label class="checkbox"><input id="trivia-timed" type="checkbox" checked> Timed questions</label>
+          <label>Seconds <input id="trivia-seconds" type="number" min="3" max="120" value="15"></label>
+        </div>
+        <div class="row trivia-actions">
+          <button id="start-trivia-game" type="button">Start Trivia Game</button>
+          <button id="save-trivia-config" class="ghost" type="button">Save trivia setup</button>
+        </div>
+      </section>
+
+      <section class="card" id="trivia-console" hidden>
+        <h2>Trivia · <span id="trivia-progress">—</span></h2>
+        <div class="label" id="trivia-category">—</div>
+        <p id="trivia-prompt">—</p>
+        <div id="trivia-timer-admin" class="trivia-timer muted" hidden></div>
+        <div id="trivia-answer-count" class="muted"></div>
+        <div id="trivia-distribution"></div>
+        <div id="trivia-quickest" class="muted"></div>
+        <div class="row trivia-actions">
+          <button id="reveal-question" type="button">Reveal</button>
+          <button id="next-question" type="button">Next question</button>
+        </div>
+      </section>
 
       <div id="admin-game-content">
         <section class="card" id="claims-card">

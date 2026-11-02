@@ -5,8 +5,15 @@ use rand::seq::SliceRandom;
 use crate::auth::{self, ApiError};
 use crate::model::{
     now_ms, random_claim_id, random_player_id, random_ticket_id, Call, Categories, Category, Claim,
-    ClaimStatus, Game, Player, State, Status, Ticket, CATEGORY_ORDER,
+    ClaimStatus, Game, GameKind, Player, State, Status, Ticket, TriviaPhase, CATEGORY_ORDER,
 };
+
+pub fn require_kind(game: &Game, kind: GameKind) -> Result<(), ApiError> {
+    if game.kind != kind {
+        return Err(ApiError::bad("Wrong game type for this action"));
+    }
+    Ok(())
+}
 
 pub fn generate_ticket() -> Ticket {
     let mut grid = [[None; 5]; 5];
@@ -84,12 +91,17 @@ pub fn ensure_player<'a>(
         while game.players.values().any(|player| player.id == id) {
             id = random_player_id();
         }
+        let tickets = if game.kind == GameKind::Bingo {
+            (0..tickets_per_player).map(|_| generate_ticket()).collect()
+        } else {
+            Vec::new()
+        };
         let player = Player {
             id,
             name: None,
             ip: ip.to_string(),
             created_at: now_ms(),
-            tickets: (0..tickets_per_player).map(|_| generate_ticket()).collect(),
+            tickets,
         };
         game.players.insert(key.to_string(), player);
         return (game.players.get_mut(key).expect("just inserted"), true);
@@ -276,6 +288,7 @@ pub fn set_categories(game: &mut Game, categories: Categories) -> Result<(), Api
 }
 
 pub fn start_game(game: &mut Game) -> Result<(), ApiError> {
+    require_kind(game, GameKind::Bingo)?;
     if game.started {
         return Err(ApiError::conflict("Game already started"));
     }
@@ -333,6 +346,7 @@ fn password_in_use(state: &State, hash: &str, except_game_id: Option<&str>) -> b
 pub fn create_game<'a>(
     state: &'a mut State,
     password: &str,
+    kind: GameKind,
     categories: Categories,
 ) -> Result<&'a mut Game, ApiError> {
     let hash = auth::hash_password(clean_password(password)?);
@@ -341,7 +355,7 @@ pub fn create_game<'a>(
     }
     let number = state.next_game_number.max(1);
     state.next_game_number = number + 1;
-    state.games.push(Game::new(number, categories));
+    state.games.push(Game::new(number, kind, categories));
     let game = state.games.last_mut().expect("just pushed");
     game.password_hash = hash;
     Ok(game)
@@ -514,6 +528,14 @@ fn revoke_and_restore(game: &mut Game) {
 }
 
 pub fn recalc_status(game: &mut Game) {
+    if game.kind == GameKind::Trivia {
+        game.status = if game.started && game.trivia.phase == TriviaPhase::Done {
+            Status::Finished
+        } else {
+            Status::Active
+        };
+        return;
+    }
     if !game.started {
         game.status = Status::Active;
         return;
@@ -553,7 +575,7 @@ mod tests {
     }
 
     fn started_game(categories: Categories) -> Game {
-        let mut game = Game::new(1, categories);
+        let mut game = Game::new(1, GameKind::Bingo, categories);
         game.started = true;
         game
     }
@@ -689,7 +711,7 @@ mod tests {
 
     #[test]
     fn logout_player_removes_only_the_matching_player() {
-        let mut game = Game::new(1, Categories::default());
+        let mut game = Game::new(1, GameKind::Bingo, Categories::default());
         let (player, _) = ensure_player(&mut game, "k1", "127.0.0.1", 1);
         let first_id = player.id.clone();
         let (player, _) = ensure_player(&mut game, "k2", "127.0.0.1", 1);
@@ -708,7 +730,7 @@ mod tests {
 
     #[test]
     fn logout_all_players_clears_everyone() {
-        let mut game = Game::new(1, Categories::default());
+        let mut game = Game::new(1, GameKind::Bingo, Categories::default());
         ensure_player(&mut game, "k1", "127.0.0.1", 1);
         ensure_player(&mut game, "k2", "127.0.0.1", 1);
 
@@ -731,8 +753,8 @@ mod tests {
     #[test]
     fn passwords_are_unique_among_open_games() {
         let mut state = State::new();
-        create_game(&mut state, "alpha", Categories::default()).unwrap();
-        let err = create_game(&mut state, "alpha", Categories::default()).unwrap_err();
+        create_game(&mut state, "alpha", GameKind::Bingo, Categories::default()).unwrap();
+        let err = create_game(&mut state, "alpha", GameKind::Bingo, Categories::default()).unwrap_err();
         assert_eq!(err.status.as_u16(), 409);
         assert_eq!(err.message, "Password already in use");
     }
@@ -740,17 +762,17 @@ mod tests {
     #[test]
     fn open_game_password_frees_up_after_finish() {
         let mut state = State::new();
-        create_game(&mut state, "alpha", Categories::default()).unwrap();
+        create_game(&mut state, "alpha", GameKind::Bingo, Categories::default()).unwrap();
         state.games[0].status = Status::Finished;
-        create_game(&mut state, "alpha", Categories::default()).unwrap();
+        create_game(&mut state, "alpha", GameKind::Bingo, Categories::default()).unwrap();
         assert_eq!(state.games.len(), 2);
     }
 
     #[test]
     fn creating_games_allocates_increasing_numbers() {
         let mut state = State::new();
-        create_game(&mut state, "one", Categories::default()).unwrap();
-        create_game(&mut state, "two", Categories::default()).unwrap();
+        create_game(&mut state, "one", GameKind::Bingo, Categories::default()).unwrap();
+        create_game(&mut state, "two", GameKind::Bingo, Categories::default()).unwrap();
         assert_eq!(state.games[0].number, 1);
         assert_eq!(state.games[1].number, 2);
         assert_eq!(state.next_game_number, 3);
@@ -759,11 +781,11 @@ mod tests {
     #[test]
     fn games_keep_calls_and_players_separate() {
         let mut state = State::new();
-        let first = create_game(&mut state, "one", Categories::default())
+        let first = create_game(&mut state, "one", GameKind::Bingo, Categories::default())
             .unwrap()
             .id
             .clone();
-        let second = create_game(&mut state, "two", Categories::default())
+        let second = create_game(&mut state, "two", GameKind::Bingo, Categories::default())
             .unwrap()
             .id
             .clone();
@@ -783,24 +805,24 @@ mod tests {
     fn password_validation_and_lifecycle() {
         let mut state = State::new();
         assert_eq!(
-            create_game(&mut state, "   ", Categories::default())
+            create_game(&mut state, "   ", GameKind::Bingo, Categories::default())
                 .unwrap_err()
                 .status
                 .as_u16(),
             400
         );
         assert_eq!(
-            create_game(&mut state, &"x".repeat(65), Categories::default())
+            create_game(&mut state, &"x".repeat(65), GameKind::Bingo, Categories::default())
                 .unwrap_err()
                 .status
                 .as_u16(),
             400
         );
-        let first = create_game(&mut state, "one", Categories::default())
+        let first = create_game(&mut state, "one", GameKind::Bingo, Categories::default())
             .unwrap()
             .id
             .clone();
-        let second = create_game(&mut state, "two", Categories::default())
+        let second = create_game(&mut state, "two", GameKind::Bingo, Categories::default())
             .unwrap()
             .id
             .clone();
@@ -833,12 +855,12 @@ mod tests {
     #[test]
     fn reactivated_game_releases_a_reused_password() {
         let mut state = State::new();
-        let first = create_game(&mut state, "alpha", Categories::default())
+        let first = create_game(&mut state, "alpha", GameKind::Bingo, Categories::default())
             .unwrap()
             .id
             .clone();
         get_game_mut(&mut state, &first).unwrap().status = Status::Finished;
-        create_game(&mut state, "alpha", Categories::default()).unwrap();
+        create_game(&mut state, "alpha", GameKind::Bingo, Categories::default()).unwrap();
 
         get_game_mut(&mut state, &first).unwrap().status = Status::Active;
         release_conflicting_password(&mut state, &first);
@@ -850,7 +872,7 @@ mod tests {
     #[test]
     fn login_trims_the_same_way_as_creation() {
         let mut state = State::new();
-        create_game(&mut state, "  alpha  ", Categories::default()).unwrap();
+        create_game(&mut state, "  alpha  ", GameKind::Bingo, Categories::default()).unwrap();
         assert!(matches!(
             find_login_game(&state, "alpha"),
             LoginMatch::Open(_)
@@ -864,11 +886,11 @@ mod tests {
     #[test]
     fn login_matches_open_then_ended_games() {
         let mut state = State::new();
-        let open = create_game(&mut state, "open", Categories::default())
+        let open = create_game(&mut state, "open", GameKind::Bingo, Categories::default())
             .unwrap()
             .id
             .clone();
-        let finished = create_game(&mut state, "done", Categories::default())
+        let finished = create_game(&mut state, "done", GameKind::Bingo, Categories::default())
             .unwrap()
             .id
             .clone();
@@ -886,11 +908,11 @@ mod tests {
     #[test]
     fn take_game_removes_only_the_named_game() {
         let mut state = State::new();
-        let first = create_game(&mut state, "one", Categories::default())
+        let first = create_game(&mut state, "one", GameKind::Bingo, Categories::default())
             .unwrap()
             .id
             .clone();
-        create_game(&mut state, "two", Categories::default()).unwrap();
+        create_game(&mut state, "two", GameKind::Bingo, Categories::default()).unwrap();
         let removed = take_game(&mut state, &first).unwrap();
         assert_eq!(removed.id, first);
         assert_eq!(state.games.len(), 1);
@@ -948,7 +970,7 @@ mod tests {
 
     #[test]
     fn play_requires_a_started_game() {
-        let mut game = Game::new(1, Categories::default());
+        let mut game = Game::new(1, GameKind::Bingo, Categories::default());
         add_player_with_daubs(
             &mut game,
             "key",
@@ -977,10 +999,26 @@ mod tests {
 
     #[test]
     fn game_new_starts_as_a_lobby() {
-        let game = Game::new(7, Categories::default());
+        let game = Game::new(7, GameKind::Bingo, Categories::default());
         assert_eq!(game.number, 7);
         assert_eq!(game.status, Status::Active);
         assert!(!game.started);
         assert!(game.password_hash.is_empty());
+    }
+
+    #[test]
+    fn bingo_actions_reject_trivia_games() {
+        let game = Game::new(1, GameKind::Trivia, Categories::default());
+        assert_eq!(
+            require_kind(&game, GameKind::Bingo).unwrap_err().message,
+            "Wrong game type for this action"
+        );
+    }
+
+    #[test]
+    fn trivia_players_get_no_tickets() {
+        let mut game = Game::new(1, GameKind::Trivia, Categories::default());
+        let (player, _) = ensure_player(&mut game, "k", "127.0.0.1", 3);
+        assert!(player.tickets.is_empty());
     }
 }

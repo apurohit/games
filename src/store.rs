@@ -170,7 +170,7 @@ pub fn load_archives(data_dir: &Path) -> io::Result<Vec<GameArchive>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{random_hex, Call, Category, Claim, ClaimStatus, CATEGORY_SCHEMA};
+    use crate::model::{random_hex, Call, Category, Claim, ClaimStatus, GameKind, CATEGORY_SCHEMA};
 
     #[test]
     fn store_round_trip_preserves_game_state() {
@@ -178,7 +178,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
 
         let mut state = State::new();
-        let mut game = Game::new(1, Categories::default());
+        let mut game = Game::new(1, GameKind::Bingo, Categories::default());
         game.called.push(Call {
             n: 42,
             at: 1_700_000_000_000,
@@ -233,6 +233,7 @@ mod tests {
         assert_eq!(state.games[0].id, "G-1");
         assert!(state.games[0].password_hash.is_empty());
         assert!(state.games[0].categories.jaldi5);
+        assert_eq!(state.games[0].kind, GameKind::Bingo);
         assert_eq!(state.next_game_number, 5);
         assert_eq!(state.category_schema, CATEGORY_SCHEMA);
 
@@ -268,12 +269,52 @@ mod tests {
     }
 
     #[test]
+    fn trivia_game_round_trips() {
+        let dir = std::env::temp_dir().join(format!("bingo-trivia-store-test-{}", random_hex(8)));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut state = State::new();
+        let mut game = Game::new(1, GameKind::Trivia, Categories::default());
+        game.started = true;
+        game.trivia.questions.push(crate::model::TriviaQuestion {
+            id: "q1".to_string(),
+            category: "Science".to_string(),
+            difficulty: Some(crate::model::TriviaDifficulty::Easy),
+            prompt: "Which planet is closest to the Sun?".to_string(),
+            choices: [
+                "Venus".to_string(),
+                "Mercury".to_string(),
+                "Mars".to_string(),
+                "Earth".to_string(),
+            ],
+            answer: 1,
+        });
+        game.trivia.answers.push(std::collections::BTreeMap::new());
+        state.games.push(game);
+        state.games[0].trivia.answers[0].insert(
+            "k1".to_string(),
+            crate::model::TriviaAnswer { at: 42, choice: 1 },
+        );
+        state.games[0].trivia.phase = crate::model::TriviaPhase::Revealed;
+
+        save(&state, &dir).unwrap();
+        let loaded = load(&dir);
+        assert_eq!(loaded.games[0].kind, GameKind::Trivia);
+        assert_eq!(loaded.games[0].trivia.questions.len(), 1);
+        assert_eq!(loaded.games[0].trivia.phase, crate::model::TriviaPhase::Revealed);
+        assert_eq!(loaded.games[0].trivia.answers[0]["k1"].choice, 1);
+        assert_eq!(loaded.games[0].trivia.answers[0]["k1"].at, 42);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn archive_round_trip_and_overwrite() {
         let dir = std::env::temp_dir().join(format!("bingo-archive-test-{}", random_hex(8)));
         fs::create_dir_all(&dir).unwrap();
 
         let mut state = State::new();
-        let mut game = Game::new(1, Categories::default());
+        let mut game = Game::new(1, GameKind::Bingo, Categories::default());
         game.id = "G-1700000000000-abcd".to_string();
         game.started = true;
         game.status = crate::model::Status::Finished;

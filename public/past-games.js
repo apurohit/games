@@ -33,6 +33,7 @@
   }
 
   function renderGame(game) {
+    const isTrivia = game.kind === 'trivia';
     const winners = Object.entries(game.winners);
     const winnerRows = winners.length
       ? winners.map(([key, winner]) => (
@@ -43,17 +44,23 @@
       ? game.players.map((player) => playerLabel(player.name, player.id)).join(', ')
       : '—';
     const status = game.status === 'finished' ? 'Finished' : 'Ended early';
+    const summary = isTrivia
+      ? `${game.questionCount} questions · ${game.players.length} ${game.players.length === 1 ? 'player' : 'players'}`
+      : `${game.calledCount} numbers called · ${game.claims.length} ${game.claims.length === 1 ? 'claim' : 'claims'} · ${game.players.length} ${game.players.length === 1 ? 'player' : 'players'}`;
+    const winnersBlock = isTrivia
+      ? ''
+      : `<div class="label">Winners</div>
+      <ul class="winners-list">${winnerRows}</ul>`;
 
     return `<article class="card">
-      <h2>Game ${game.number} <span class="muted">${esc(game.id)}</span></h2>
+      <h2>Game ${game.number} <span class="muted">${esc(game.id)}</span> <span class="status-pill">${isTrivia ? 'Trivia' : 'Bingo'}</span></h2>
       <div class="game-meta muted">
         <div>${status}</div>
         <div>Started ${fmtTime(game.startedAt)}</div>
         <div>Ended ${fmtTime(game.endedAt)}</div>
-        <div>${game.calledCount} numbers called · ${game.claims.length} ${game.claims.length === 1 ? 'claim' : 'claims'} · ${game.players.length} ${game.players.length === 1 ? 'player' : 'players'}</div>
+        <div>${summary}</div>
       </div>
-      <div class="label">Winners</div>
-      <ul class="winners-list">${winnerRows}</ul>
+      ${winnersBlock}
       <div class="label">Players</div>
       <p class="muted">${players}</p>
     </article>`;

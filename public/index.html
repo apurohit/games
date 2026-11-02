@@ -29,12 +29,22 @@
           <div id="player-tag" class="muted player-tag"></div>
         </div>
         <div class="muted">Game <span id="game-number">—</span> <span id="game-id" class="game-id"></span></div>
+        <div id="game-kind" class="status-pill" hidden>—</div>
         <div id="game-status" class="status-pill" hidden>—</div>
         <button id="hint" class="ghost" type="button" disabled>Hint</button>
         <button id="logout" class="ghost" type="button">Leave</button>
       </header>
 
       <div id="game-banner" class="banner" hidden></div>
+
+      <section id="trivia-card" class="card" hidden>
+        <div class="label"><span id="trivia-category">—</span> · Question <span id="trivia-progress">—</span></div>
+        <h2 id="trivia-prompt">—</h2>
+        <div id="trivia-timer" class="trivia-timer muted" hidden></div>
+        <div id="trivia-choices" class="trivia-choices"></div>
+        <div id="trivia-result" class="trivia-result" hidden></div>
+        <p id="trivia-waiting" class="muted" hidden>Waiting for the next question…</p>
+      </section>
 
       <section id="waiting" class="card" hidden>
         <h2>Awaiting new game…</h2>
@@ -44,7 +54,7 @@
       <div id="game-content">
         <section id="tickets" class="tickets"></section>
 
-        <section class="card">
+        <section id="claim-card" class="card">
           <h2>Claim a prize</h2>
           <div id="claim-buttons" class="claim-buttons"></div>
           <ul id="my-claims" class="claims-list"></ul>
@@ -55,18 +65,18 @@
           <ul id="my-wins" class="winners-list"></ul>
         </section>
 
-        <section class="card call-panel">
+        <section id="call-panel" class="card call-panel">
           <div class="label">Last call</div>
           <div id="last-call" class="last-call no-call">—</div>
           <div class="label">Called <span id="called-count">0</span> of 75</div>
         </section>
 
-        <section class="card">
+        <section id="numbers-card" class="card">
           <h2>Numbers called</h2>
           <div id="called-board" class="board"></div>
         </section>
 
-        <section class="card">
+        <section id="winners-card" class="card">
           <h2>Winners</h2>
           <ul id="winners" class="winners-list"></ul>
         </section>

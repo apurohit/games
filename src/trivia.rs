@@ -1,0 +1,473 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use rand::seq::SliceRandom;
+use serde::Deserialize;
+
+use crate::assets;
+use crate::auth::ApiError;
+use crate::game::{recalc_status, require_kind};
+use crate::model::{
+    now_ms, Game, GameKind, TriviaAnswer, TriviaConfig, TriviaDifficulty, TriviaPhase,
+    TriviaQuestion,
+};
+
+#[derive(Clone, Debug)]
+pub struct QuestionBank {
+    pub questions: Vec<TriviaQuestion>,
+    pub categories: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct SeedFile {
+    questions: Vec<TriviaQuestion>,
+}
+
+fn parse(json: &str) -> Result<QuestionBank, String> {
+    let seed: SeedFile =
+        serde_json::from_str(json).map_err(|err| format!("cannot parse questions: {err}"))?;
+    if seed.questions.is_empty() {
+        return Err("no questions configured".to_string());
+    }
+
+    let mut ids = BTreeSet::new();
+    let mut categories = BTreeSet::new();
+    for question in &seed.questions {
+        if question.id.trim().is_empty() {
+            return Err("question id must not be empty".to_string());
+        }
+        if !ids.insert(question.id.clone()) {
+            return Err(format!("duplicate question id '{}'", question.id));
+        }
+        if question.category.trim().is_empty() {
+            return Err(format!("question '{}' has no category", question.id));
+        }
+        if question.prompt.trim().is_empty() {
+            return Err(format!("question '{}' has no prompt", question.id));
+        }
+        if question.answer > 3 {
+            return Err(format!("question '{}' has an invalid answer index", question.id));
+        }
+        if question.difficulty.is_none() {
+            return Err(format!("question '{}' has no difficulty", question.id));
+        }
+        if question.choices.iter().any(|choice| choice.trim().is_empty()) {
+            return Err(format!("question '{}' has an empty choice", question.id));
+        }
+        categories.insert(question.category.clone());
+    }
+
+    Ok(QuestionBank {
+        questions: seed.questions,
+        categories: categories.into_iter().collect(),
+    })
+}
+
+pub fn load(data_dir: &Path) -> Result<QuestionBank, String> {
+    let path = data_dir.join("trivia.json");
+    if path.exists() {
+        match fs::read_to_string(&path).map_err(|err| err.to_string()).and_then(|json| parse(&json))
+        {
+            Ok(bank) => return Ok(bank),
+            Err(err) => eprintln!("trivia bank: {err}; using bundled seed"),
+        }
+    }
+    parse(assets::TRIVIA_SEED_JSON)
+}
+
+pub fn validate_config(config: &TriviaConfig, bank: &QuestionBank) -> Result<(), String> {
+    if config.categories.is_empty() {
+        return Err("Select at least one category".to_string());
+    }
+    for name in &config.categories {
+        if !bank.categories.iter().any(|category| category == name) {
+            return Err(format!("unknown trivia category '{name}'"));
+        }
+    }
+    if config.difficulties.is_empty() {
+        return Err("Select at least one difficulty".to_string());
+    }
+    if config.question_count == 0 || config.question_count > 50 {
+        return Err("Question count must be between 1 and 50".to_string());
+    }
+    if config.seconds < 3 || config.seconds > 120 {
+        return Err("Timer must be between 3 and 120 seconds".to_string());
+    }
+    let available = bank
+        .questions
+        .iter()
+        .filter(|question| config.categories.contains(&question.category))
+        .filter(|question| {
+            question
+                .difficulty
+                .is_some_and(|difficulty| config.difficulties.contains(&difficulty))
+        })
+        .count();
+    if available < usize::from(config.question_count) {
+        return Err("not enough questions for the selected categories".to_string());
+    }
+    Ok(())
+}
+
+pub fn choose_questions(
+    bank: &QuestionBank,
+    categories: &[String],
+    difficulties: &[TriviaDifficulty],
+    count: usize,
+) -> Result<Vec<TriviaQuestion>, String> {
+    for name in categories {
+        if !bank.categories.iter().any(|category| category == name) {
+            return Err(format!("unknown trivia category '{name}'"));
+        }
+    }
+    let mut pool: Vec<TriviaQuestion> = bank
+        .questions
+        .iter()
+        .filter(|question| categories.contains(&question.category))
+        .filter(|question| {
+            question
+                .difficulty
+                .is_some_and(|difficulty| difficulties.contains(&difficulty))
+        })
+        .cloned()
+        .collect();
+    if pool.len() < count {
+        return Err("not enough questions for the selected categories".to_string());
+    }
+    pool.shuffle(&mut rand::thread_rng());
+    pool.truncate(count);
+    Ok(pool)
+}
+
+pub fn start_game(game: &mut Game, bank: &QuestionBank) -> Result<(), ApiError> {
+    require_kind(game, GameKind::Trivia)?;
+    if game.started {
+        return Err(ApiError::conflict("Game already started"));
+    }
+    validate_config(&game.trivia.config, bank).map_err(ApiError::bad)?;
+    let questions = choose_questions(
+        bank,
+        &game.trivia.config.categories,
+        &game.trivia.config.difficulties,
+        usize::from(game.trivia.config.question_count),
+    )
+    .map_err(ApiError::bad)?;
+
+    game.trivia.answers = questions.iter().map(|_| BTreeMap::new()).collect();
+    game.trivia.questions = questions;
+    game.trivia.current = 0;
+    game.trivia.phase = TriviaPhase::Answering;
+    game.trivia.question_started_at = now_ms();
+    game.started = true;
+    game.started_at = now_ms();
+    recalc_status(game);
+    Ok(())
+}
+
+pub fn tick(game: &mut Game) -> bool {
+    if game.kind != GameKind::Trivia
+        || !game.started
+        || game.trivia.phase != TriviaPhase::Answering
+        || !game.trivia.config.timed
+    {
+        return false;
+    }
+    let deadline =
+        game.trivia.question_started_at + u64::from(game.trivia.config.seconds) * 1000;
+    if now_ms() < deadline {
+        return false;
+    }
+    game.trivia.phase = TriviaPhase::Revealed;
+    true
+}
+
+fn answering_open(game: &Game) -> bool {
+    game.trivia.phase == TriviaPhase::Answering
+        && (!game.trivia.config.timed
+            || now_ms()
+                < game.trivia.question_started_at
+                    + u64::from(game.trivia.config.seconds) * 1000)
+}
+
+pub fn answer(
+    game: &mut Game,
+    player_key: &str,
+    question: usize,
+    choice: u8,
+) -> Result<TriviaAnswer, ApiError> {
+    require_kind(game, GameKind::Trivia)?;
+    if !game.started {
+        return Err(ApiError::conflict("Game has not started"));
+    }
+    if !answering_open(game) {
+        return Err(ApiError::conflict("Answering is closed"));
+    }
+    if question != game.trivia.current {
+        return Err(ApiError::conflict("That question is not open"));
+    }
+    if choice > 3 {
+        return Err(ApiError::bad("Invalid choice"));
+    }
+    if !game.players.contains_key(player_key) {
+        return Err(ApiError::not_found("Player not found"));
+    }
+    let slot = &mut game.trivia.answers[game.trivia.current];
+    if slot.contains_key(player_key) {
+        return Err(ApiError::conflict("You already answered"));
+    }
+    let answer = TriviaAnswer {
+        choice,
+        at: now_ms(),
+    };
+    slot.insert(player_key.to_string(), answer.clone());
+    Ok(answer)
+}
+
+pub fn reveal(game: &mut Game) -> Result<(), ApiError> {
+    require_kind(game, GameKind::Trivia)?;
+    if !game.started {
+        return Err(ApiError::conflict("Game has not started"));
+    }
+    match game.trivia.phase {
+        TriviaPhase::Revealed => Ok(()),
+        TriviaPhase::Answering => {
+            game.trivia.phase = TriviaPhase::Revealed;
+            Ok(())
+        }
+        _ => Err(ApiError::conflict("Question is not open")),
+    }
+}
+
+pub fn next_question(game: &mut Game) -> Result<bool, ApiError> {
+    require_kind(game, GameKind::Trivia)?;
+    if game.trivia.phase != TriviaPhase::Revealed {
+        return Err(ApiError::conflict("Reveal the current question first"));
+    }
+    if game.trivia.current + 1 < game.trivia.questions.len() {
+        game.trivia.current += 1;
+        game.trivia.phase = TriviaPhase::Answering;
+        game.trivia.question_started_at = now_ms();
+        recalc_status(game);
+        return Ok(false);
+    }
+    game.trivia.phase = TriviaPhase::Done;
+    recalc_status(game);
+    Ok(true)
+}
+
+pub fn set_config(
+    game: &mut Game,
+    config: TriviaConfig,
+    bank: &QuestionBank,
+) -> Result<(), ApiError> {
+    require_kind(game, GameKind::Trivia)?;
+    if game.started {
+        return Err(ApiError::conflict(
+            "Configuration is locked once the game has started",
+        ));
+    }
+    validate_config(&config, bank).map_err(ApiError::bad)?;
+    game.trivia.config = config;
+    Ok(())
+}
+
+pub fn counts(game: &Game) -> [usize; 4] {
+    let mut counts = [0usize; 4];
+    if let Some(answers) = game.trivia.answers.get(game.trivia.current) {
+        for answer in answers.values() {
+            if let Some(slot) = counts.get_mut(usize::from(answer.choice)) {
+                *slot += 1;
+            }
+        }
+    }
+    counts
+}
+
+pub fn quickest_correct(game: &Game) -> Option<(&str, u64)> {
+    let question = game.trivia.questions.get(game.trivia.current)?;
+    let answers = game.trivia.answers.get(game.trivia.current)?;
+    answers
+        .iter()
+        .filter(|(_, answer)| answer.choice == question.answer)
+        .min_by(|(key_a, a), (key_b, b)| a.at.cmp(&b.at).then(key_a.cmp(key_b)))
+        .map(|(key, answer)| (key.as_str(), answer.at))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Categories, Status, TriviaPhase, TRIVIA_DIFFICULTIES};
+
+    fn bank() -> QuestionBank {
+        parse(assets::TRIVIA_SEED_JSON).unwrap()
+    }
+
+    fn trivia_game(bank: &QuestionBank, count: u8) -> Game {
+        let mut game = Game::new(1, GameKind::Trivia, Categories::default());
+        game.trivia.config = TriviaConfig {
+            categories: vec!["Science".to_string()],
+            difficulties: TRIVIA_DIFFICULTIES.to_vec(),
+            question_count: count,
+            timed: false,
+            seconds: 15,
+        };
+        start_game(&mut game, bank).unwrap();
+        game
+    }
+
+    #[test]
+    fn bundled_seed_parses() {
+        let bank = bank();
+        assert_eq!(bank.questions.len(), 20);
+        assert_eq!(
+            bank.categories,
+            vec![
+                "General Knowledge".to_string(),
+                "Geography".to_string(),
+                "History".to_string(),
+                "Science".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_rejects_malformed() {
+        let missing_difficulty = r#"{"questions":[{"id":"a","category":"C","prompt":"P","choices":["1","2","3","4"],"answer":0}]}"#;
+        assert!(parse(missing_difficulty).is_err());
+
+        let three_choices = r#"{"questions":[{"id":"a","category":"C","difficulty":"easy","prompt":"P","choices":["1","2","3"],"answer":0}]}"#;
+        assert!(parse(three_choices).is_err());
+
+        let duplicate = r#"{"questions":[
+            {"id":"a","category":"C","difficulty":"easy","prompt":"P","choices":["1","2","3","4"],"answer":0},
+            {"id":"a","category":"C","difficulty":"hard","prompt":"Q","choices":["1","2","3","4"],"answer":1}]}"#;
+        assert!(parse(duplicate).is_err());
+
+        let bad_answer = r#"{"questions":[{"id":"a","category":"C","difficulty":"easy","prompt":"P","choices":["1","2","3","4"],"answer":4}]}"#;
+        assert!(parse(bad_answer).is_err());
+    }
+
+    #[test]
+    fn choose_questions_respects_category_difficulty_and_count() {
+        let bank = bank();
+        let picked = choose_questions(
+            &bank,
+            &["Science".to_string()],
+            &[TriviaDifficulty::Easy],
+            3,
+        )
+        .unwrap();
+        assert_eq!(picked.len(), 3);
+        assert!(picked.iter().all(|question| {
+            question.category == "Science"
+                && question.difficulty == Some(TriviaDifficulty::Easy)
+        }));
+        let ids: std::collections::HashSet<_> = picked.iter().map(|q| q.id.clone()).collect();
+        assert_eq!(ids.len(), 3);
+    }
+
+    #[test]
+    fn choose_questions_errors_when_short() {
+        let bank = bank();
+        assert!(choose_questions(
+            &bank,
+            &["Science".to_string()],
+            &TRIVIA_DIFFICULTIES,
+            99
+        )
+        .is_err());
+        assert!(choose_questions(
+            &bank,
+            &["Nope".to_string()],
+            &TRIVIA_DIFFICULTIES,
+            1
+        )
+        .is_err());
+        assert!(choose_questions(
+            &bank,
+            &["Science".to_string()],
+            &[TriviaDifficulty::Hard],
+            99
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn first_answer_locks_and_deadline_blocks() {
+        let bank = bank();
+        let mut game = trivia_game(&bank, 2);
+        let (player, _) = crate::game::ensure_player(&mut game, "k1", "127.0.0.1", 1);
+        assert!(player.tickets.is_empty());
+
+        answer(&mut game, "k1", 0, 0).unwrap();
+        assert_eq!(
+            answer(&mut game, "k1", 0, 1).unwrap_err().message,
+            "You already answered"
+        );
+
+        assert!(!tick(&mut game), "untimed questions never tick");
+        game.trivia.config.timed = true;
+        game.trivia.question_started_at = now_ms().saturating_sub(16_000);
+        assert!(tick(&mut game));
+        assert_eq!(game.trivia.phase, TriviaPhase::Revealed);
+        assert_eq!(
+            answer(&mut game, "k2", 0, 0).unwrap_err().message,
+            "Answering is closed"
+        );
+    }
+
+    #[test]
+    fn reveal_and_next_advance_until_done() {
+        let bank = bank();
+        let mut game = trivia_game(&bank, 2);
+        reveal(&mut game).unwrap();
+        assert!(!next_question(&mut game).unwrap());
+        assert_eq!(game.trivia.current, 1);
+        assert_eq!(game.trivia.phase, TriviaPhase::Answering);
+        reveal(&mut game).unwrap();
+        assert!(next_question(&mut game).unwrap());
+        assert_eq!(game.trivia.phase, TriviaPhase::Done);
+        assert_eq!(game.status, Status::Finished);
+    }
+
+    #[test]
+    fn counts_and_quickest_correct_ignore_wrong_answers() {
+        let bank = bank();
+        let mut game = trivia_game(&bank, 2);
+        let correct = game.trivia.questions[0].answer;
+        let wrong = (correct + 1) % 4;
+
+        game.players.insert(
+            "wrong-first".to_string(),
+            crate::model::Player {
+                id: "11111".to_string(),
+                name: Some("Wrong".to_string()),
+                ip: "127.0.0.1".to_string(),
+                created_at: 0,
+                tickets: Vec::new(),
+            },
+        );
+        game.players.insert(
+            "right-second".to_string(),
+            crate::model::Player {
+                id: "22222".to_string(),
+                name: Some("Right".to_string()),
+                ip: "127.0.0.1".to_string(),
+                created_at: 0,
+                tickets: Vec::new(),
+            },
+        );
+
+        answer(&mut game, "wrong-first", 0, wrong).unwrap();
+        answer(&mut game, "right-second", 0, correct).unwrap();
+
+        let counts = counts(&game);
+        assert_eq!(counts[usize::from(wrong)], 1);
+        assert_eq!(counts[usize::from(correct)], 1);
+
+        let (key, at) = quickest_correct(&game).unwrap();
+        assert_eq!(key, "right-second");
+        assert!(at >= game.trivia.question_started_at);
+    }
+}
