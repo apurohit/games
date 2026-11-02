@@ -161,15 +161,17 @@
       state.me.claims.filter((claim) => claim.status === 'pending').map((claim) => claim.category),
     );
     const enabled = CATEGORIES.filter((category) => state.settings.categories[category.key]);
+    const available = enabled.filter((category) => !state.winners[category.key]);
 
     if (enabled.length === 0) {
       $('claim-buttons').innerHTML = '<span class="muted">No prizes are enabled right now.</span>';
+    } else if (available.length === 0) {
+      $('claim-buttons').innerHTML = '<span class="muted">All prizes have been claimed.</span>';
     } else {
-      $('claim-buttons').innerHTML = enabled.map((category) => {
-        const won = Boolean(state.winners[category.key]);
+      $('claim-buttons').innerHTML = available.map((category) => {
         const waiting = pending.has(category.key);
         const qualifies = state.me.tickets.some((ticket) => ticketQualifies(ticket, category.key));
-        const disabled = won || waiting || !qualifies;
+        const disabled = waiting || !qualifies;
         return `<button type="button" data-category="${category.key}" ${disabled ? 'disabled' : ''}>Claim ${esc(category.label)}</button>`;
       }).join('');
     }
