@@ -26,11 +26,13 @@
     { letter: 'O', lo: 61 },
   ];
   const LABELS = Object.fromEntries(CATEGORIES.map((category) => [category.key, category.label]));
+  const HINT_DURATION_MS = 5000;
 
   let state = null;
   let pollTimer = null;
   let toastTimer = null;
-  let hintsEnabled = false;
+  let hintNumbers = null;
+  let hintTimer = null;
 
   const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -137,7 +139,7 @@
           } else if (ticket.daubs.some(([dr, dc]) => dr === r && dc === c)) {
             className = 'marked';
             disabled = true;
-          } else if (called.has(number) && hintsEnabled) {
+          } else if (called.has(number) && hintNumbers && hintNumbers.has(number)) {
             className = 'hint';
           }
           cells.push(`<button type="button" class="cell ${className}" data-ticket="${esc(ticket.id)}" data-row="${r}" data-col="${c}" data-n="${number === null ? '' : number}" ${disabled ? 'disabled' : ''}>${text}</button>`);
@@ -242,8 +244,7 @@
     renderBanner();
 
     $('hint').disabled = !state.game.started;
-    $('hint').textContent = hintsEnabled ? 'Hide hints' : 'Hint';
-    $('hint').setAttribute('aria-pressed', String(hintsEnabled));
+    $('hint').classList.toggle('active', hintNumbers !== null);
 
     $('waiting').hidden = state.game.started;
     $('game-content').hidden = !state.game.started;
@@ -305,8 +306,15 @@
   });
 
   $('hint').addEventListener('click', () => {
-    hintsEnabled = !hintsEnabled;
-    if (state) render();
+    if (!state || !state.game.started) return;
+    hintNumbers = new Set(state.game.called.map((call) => call.n));
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => {
+      hintNumbers = null;
+      hintTimer = null;
+      if (state) render();
+    }, HINT_DURATION_MS);
+    render();
   });
 
   $('logout').addEventListener('click', async () => {

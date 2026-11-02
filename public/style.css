@@ -335,7 +335,7 @@ button.small {
 
 .cell:disabled { opacity: 1; }
 
-#hint[aria-pressed="true"] {
+#hint.active {
   border-color: var(--accent);
   color: var(--accent);
 }
