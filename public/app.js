@@ -97,9 +97,19 @@
     return false;
   }
 
+  function restorePlayerName() {
+    try {
+      const savedName = localStorage.getItem('bingo.playerName');
+      if (savedName) $('username').value = savedName;
+    } catch (_) {
+      // Storage may be unavailable; start with an empty name.
+    }
+  }
+
   function showLogin() {
     $('login-view').hidden = false;
     $('game-view').hidden = true;
+    restorePlayerName();
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -566,12 +576,7 @@
   });
 
   (async () => {
-    try {
-      const savedName = localStorage.getItem('bingo.playerName');
-      if (savedName) $('username').value = savedName;
-    } catch (_) {
-      // Storage may be unavailable; start with an empty name.
-    }
+    restorePlayerName();
     try {
       applyState(await api('/api/state'));
       startPolling();
