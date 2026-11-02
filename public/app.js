@@ -157,12 +157,25 @@
     } else if (available.length === 0) {
       $('claim-buttons').innerHTML = '<span class="muted">All prizes have been claimed.</span>';
     } else {
-      $('claim-buttons').innerHTML = available.map((category) => {
+      const button = (category) => {
         const waiting = pending.has(category.key);
         const qualifies = state.me.tickets.some((ticket) => ticketQualifies(ticket, category.key));
         const disabled = waiting || !qualifies;
         return `<button type="button" data-category="${category.key}" ${disabled ? 'disabled' : ''}>Claim ${esc(category.label)}</button>`;
-      }).join('');
+      };
+      const groups = [
+        ['jaldi5'],
+        ['row1', 'row2', 'row3', 'row4', 'row5'],
+        ['col1', 'col2', 'col3', 'col4', 'col5'],
+        ['diagdown', 'diagup', 'fullhouse'],
+      ];
+      $('claim-buttons').innerHTML = groups
+        .map((keys) => available
+          .filter((category) => keys.includes(category.key))
+          .map(button)
+          .join(' '))
+        .filter(Boolean)
+        .join(' <br> ');
     }
 
     const statusText = {

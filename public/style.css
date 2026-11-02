@@ -330,10 +330,12 @@ button.small {
 }
 
 .claim-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+  display: block;
   margin-bottom: 12px;
+}
+
+.claim-buttons button {
+  margin: 0 10px 10px 0;
 }
 
 .claims-list li,
@@ -369,7 +371,7 @@ button.small {
 
 .toggles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  grid-template-columns: 1fr;
   gap: 8px;
   margin-bottom: 14px;
 }
