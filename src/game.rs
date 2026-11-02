@@ -795,6 +795,28 @@ mod tests {
     }
 
     #[test]
+    fn login_matches_open_then_ended_games() {
+        let mut state = State::new();
+        let open = create_game(&mut state, "open", Categories::default())
+            .unwrap()
+            .id
+            .clone();
+        let finished = create_game(&mut state, "done", Categories::default())
+            .unwrap()
+            .id
+            .clone();
+        get_game_mut(&mut state, &finished).unwrap().status = Status::Finished;
+
+        match find_login_game(&state, "open") {
+            LoginMatch::Open(game) => assert_eq!(game.id, open),
+            _ => panic!("expected the open game to match"),
+        }
+        assert!(matches!(find_login_game(&state, "done"), LoginMatch::Ended));
+        assert!(matches!(find_login_game(&state, "nope"), LoginMatch::None));
+        assert!(matches!(find_login_game(&state, ""), LoginMatch::None));
+    }
+
+    #[test]
     fn take_game_removes_only_the_named_game() {
         let mut state = State::new();
         let first = create_game(&mut state, "one", Categories::default())
