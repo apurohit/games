@@ -10,10 +10,13 @@
   <main class="wrap">
     <section class="card login">
       <h1>Reset game</h1>
-      <p>Start a new game for everyone? This clears all called numbers, claims and winners, and issues new tickets. Player IDs are kept.</p>
-      <form method="post" action="/admin/reset" class="row">
-        <button type="submit" class="danger">Reset game</button>
-        <a href="/admin" class="button-link">Cancel</a>
+      <p>Start a new game for everyone? This clears all called numbers, claims and winners, and issues new tickets to existing players.</p>
+      <form method="post" action="/admin/reset">
+        <label class="checkbox"><input type="checkbox" name="logout_all" value="1"> Log out all players so only those who log in again join</label>
+        <div class="row">
+          <button type="submit" class="danger">Reset game</button>
+          <a href="/admin" class="button-link">Cancel</a>
+        </div>
       </form>
     </section>
   </main>

@@ -69,6 +69,7 @@ Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app be
 ## Game rules
 
 - A game starts in a lobby. The admin picks the prize categories and presses Start Game; until then players see "Awaiting new game…" and calls, daubs and claims are rejected.
+- Before starting, the admin can force-logout individual players from **Active players**, or choose **Log out all players** when resetting. A logged-out browser must enter the player password again and rejoins as a new player; players are kept on reset unless this option is selected.
 - Numbers are drawn from 1-75. Columns are B (1-15), I (16-30), N (31-45), G (46-60), O (61-75). The center square is FREE.
 - Prizes: each row, each column, both diagonals, Full House, and Quick 5 / Jaldi 5 (any five marked). The enabled set is configurable (see above). Each enabled prize has one winner, and the game finishes when all are won.
 - Players daub called numbers on their own ticket and claim a prize. The admin sees claims in order and marks the first caller.

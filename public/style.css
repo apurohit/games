@@ -347,7 +347,7 @@ button.small {
 
 .two-col .card { margin-bottom: 16px; }
 
-.audio-toggle {
+.checkbox {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -356,6 +356,9 @@ button.small {
   font-size: 14px;
   text-transform: none;
 }
+
+#active-players-card button { margin-top: 8px; }
+#active-players button { margin-top: 0; }
 
 #admin-game-content {
   display: flex;

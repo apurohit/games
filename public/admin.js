@@ -183,11 +183,16 @@
 
   function renderPlayers() {
     const players = state.game.players;
+    const canLogout = !state.game.started;
     $('active-player-count').textContent = players.length;
+    $('logout-all-players').hidden = !canLogout || players.length === 0;
     $('active-players').innerHTML = players.length
-      ? players.map((player) => (
-        `<li>${playerLabel(player.name, player.id)} <span class="muted">${player.tickets} ticket${player.tickets === 1 ? '' : 's'}</span></li>`
-      )).join('')
+      ? players.map((player) => {
+        const logout = canLogout
+          ? ` <button type="button" class="small ghost" data-logout="${esc(player.id)}">Force logout</button>`
+          : '';
+        return `<li>${playerLabel(player.name, player.id)} <span class="muted">${player.tickets} ticket${player.tickets === 1 ? '' : 's'}</span>${logout}</li>`;
+      }).join('')
       : '<li class="muted">No players yet.</li>';
   }
 
@@ -377,6 +382,15 @@
       toast(error.message);
     }
   });
+
+  $('active-players').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-logout]');
+    if (button) {
+      post(`/api/admin/players/${encodeURIComponent(button.dataset.logout)}/logout`);
+    }
+  });
+
+  $('logout-all-players').addEventListener('click', () => post('/api/admin/players/logout-all'));
 
   $('claims').addEventListener('click', (event) => {
     const confirmButton = event.target.closest('button[data-claim]');

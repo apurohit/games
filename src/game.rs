@@ -297,6 +297,33 @@ pub fn start_game(state: &mut State) -> Result<(), ApiError> {
     Ok(())
 }
 
+pub fn logout_player(state: &mut State, player_id: &str) -> Result<(), ApiError> {
+    if state.game.started {
+        return Err(ApiError::conflict(
+            "Cannot log out players after the game has started",
+        ));
+    }
+    let key = state
+        .game
+        .players
+        .iter()
+        .find(|(_, player)| player.id == player_id)
+        .map(|(key, _)| key.clone())
+        .ok_or_else(|| ApiError::not_found("Player not found"))?;
+    state.game.players.remove(&key);
+    Ok(())
+}
+
+pub fn logout_all_players(state: &mut State) -> Result<(), ApiError> {
+    if state.game.started {
+        return Err(ApiError::conflict(
+            "Cannot log out players after the game has started",
+        ));
+    }
+    state.game.players.clear();
+    Ok(())
+}
+
 pub fn reset_game(state: &mut State, tickets_per_player: usize) {
     for player in state.game.players.values_mut() {
         player.tickets = (0..tickets_per_player).map(|_| generate_ticket()).collect();
@@ -572,6 +599,47 @@ mod tests {
         for claim in &state.game.claims {
             assert_eq!(claim.status, ClaimStatus::Pending);
         }
+    }
+
+    #[test]
+    fn logout_player_removes_only_the_matching_player() {
+        let mut state = State::new();
+        let (player, _) = ensure_player(&mut state, "k1", "127.0.0.1", 1);
+        let first_id = player.id.clone();
+        let (player, _) = ensure_player(&mut state, "k2", "127.0.0.1", 1);
+        let second_id = player.id.clone();
+
+        logout_player(&mut state, &first_id).unwrap();
+
+        assert!(!state.game.players.contains_key("k1"));
+        assert!(state.game.players.contains_key("k2"));
+        assert_eq!(state.game.players["k2"].id, second_id);
+        assert_eq!(
+            logout_player(&mut state, &first_id).unwrap_err().message,
+            "Player not found"
+        );
+    }
+
+    #[test]
+    fn logout_all_players_clears_everyone() {
+        let mut state = State::new();
+        ensure_player(&mut state, "k1", "127.0.0.1", 1);
+        ensure_player(&mut state, "k2", "127.0.0.1", 1);
+
+        logout_all_players(&mut state).unwrap();
+
+        assert!(state.game.players.is_empty());
+    }
+
+    #[test]
+    fn cannot_log_out_players_after_the_game_starts() {
+        let mut state = started_state();
+        let (player, _) = ensure_player(&mut state, "k1", "127.0.0.1", 1);
+        let id = player.id.clone();
+
+        assert_eq!(logout_player(&mut state, &id).unwrap_err().status.as_u16(), 409);
+        assert_eq!(logout_all_players(&mut state).unwrap_err().status.as_u16(), 409);
+        assert!(state.game.players.contains_key("k1"));
     }
 
     #[test]

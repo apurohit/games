@@ -158,7 +158,12 @@ pub fn require_player_key(
     if !verify_token(&app.config.session_secret, "player", &token) {
         return Err(ApiError::unauth());
     }
-    Ok(identity_key(ip, sid))
+    let key = identity_key(ip, sid);
+    let state = app.state.lock().expect("state lock");
+    if !state.game.players.contains_key(&key) {
+        return Err(ApiError::unauth());
+    }
+    Ok(key)
 }
 
 pub fn is_admin(app: &AppState, headers: &HeaderMap) -> bool {

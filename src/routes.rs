@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, Extension, Path, State as AxumState};
+use axum::extract::{ConnectInfo, Extension, Form, Path, State as AxumState};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Json, Redirect, Response};
 use serde::{Deserialize, Serialize};
@@ -395,13 +395,28 @@ async fn past_games_js() -> Response {
     )
 }
 
-async fn reset_post(AxumState(app): AxumState<Arc<AppState>>, headers: HeaderMap) -> Response {
+#[derive(Deserialize, Default)]
+struct ResetForm {
+    #[serde(default)]
+    logout_all: Option<String>,
+}
+
+async fn reset_post(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Form(form): Form<ResetForm>,
+) -> Response {
     if !auth::is_admin(&app, &headers) {
         return Redirect::to("/admin").into_response();
     }
     let mut state = app.state.lock().expect("state lock");
     archive_started_game(&app, &state);
     game::reset_game(&mut state, app.config.tickets_per_player);
+    if form.logout_all.is_some() {
+        if let Err(err) = game::logout_all_players(&mut state) {
+            return err.into_response();
+        }
+    }
     if let Err(err) = persist(&app, &state) {
         return err.into_response();
     }
@@ -759,14 +774,47 @@ async fn admin_games(
     Ok(Json(archives.iter().map(past_game_view).collect()))
 }
 
+#[derive(Deserialize, Default)]
+struct ResetBody {
+    #[serde(default)]
+    logout_all: bool,
+}
+
 async fn admin_reset(
     AxumState(app): AxumState<Arc<AppState>>,
     headers: HeaderMap,
+    body: Option<Json<ResetBody>>,
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
     let mut state = app.state.lock().expect("state lock");
     archive_started_game(&app, &state);
     game::reset_game(&mut state, app.config.tickets_per_player);
+    if body.map(|Json(body)| body.logout_all).unwrap_or(false) {
+        game::logout_all_players(&mut state)?;
+    }
+    persist(&app, &state)?;
+    Ok(Json(build_admin_state(&state)))
+}
+
+async fn admin_logout_player(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(player_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let mut state = app.state.lock().expect("state lock");
+    game::logout_player(&mut state, &player_id)?;
+    persist(&app, &state)?;
+    Ok(Json(build_admin_state(&state)))
+}
+
+async fn admin_logout_all_players(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let mut state = app.state.lock().expect("state lock");
+    game::logout_all_players(&mut state)?;
     persist(&app, &state)?;
     Ok(Json(build_admin_state(&state)))
 }
@@ -804,6 +852,11 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
             post(admin_clear_winner),
         )
         .route("/api/admin/categories", post(admin_categories))
+        .route("/api/admin/players/logout-all", post(admin_logout_all_players))
+        .route(
+            "/api/admin/players/{playerId}/logout",
+            post(admin_logout_player),
+        )
         .route("/api/admin/games", get(admin_games))
         .route("/api/admin/reset", post(admin_reset))
         .layer(axum::middleware::from_fn_with_state(
