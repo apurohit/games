@@ -18,7 +18,7 @@ pub fn random_hex(bytes: usize) -> String {
 }
 
 pub fn random_game_id() -> String {
-    format!("G-{}-{}", now_ms(), random_hex(2))
+    format!("G-{}-{}", now_ms(), random_hex(4))
 }
 
 pub fn random_ticket_id() -> String {

@@ -29,6 +29,7 @@
 
   let state = null;
   let selectedId = null;
+  let selectionEpoch = 0;
   let pollTimer = null;
   let lastSpoken = null;
   let toastTimer = null;
@@ -123,7 +124,9 @@
     $('games-list').innerHTML = games.map((game) => {
       const selected = game.id === state.selectedId;
       const status = game.started ? game.status : 'lobby';
-      const password = game.hasPassword ? '' : ' <span class="badge">password not set</span>';
+      const password = !game.hasPassword && game.status !== 'finished'
+        ? ' <span class="badge">password not set</span>'
+        : '';
       const select = selected
         ? '<span class="badge">Selected</span>'
         : `<button type="button" class="small" data-select="${esc(game.id)}">Select</button>`;
@@ -285,10 +288,16 @@
     renderHistory();
   }
 
+  function selectGame(id) {
+    selectedId = id || null;
+    selectionEpoch += 1;
+  }
+
   function applyState(next) {
     const firstLoad = state === null;
     const gameChanged = state !== null && state.selectedId !== next.selectedId;
     state = next;
+    if (next.selectedId !== selectedId) selectionEpoch += 1;
     selectedId = next.selectedId || null;
     try {
       if (selectedId) {
@@ -312,8 +321,11 @@
 
   async function refresh() {
     const query = selectedId ? `?game=${encodeURIComponent(selectedId)}` : '';
+    const epoch = selectionEpoch;
     try {
-      applyState(await api(`/api/admin/state${query}`));
+      const next = await api(`/api/admin/state${query}`);
+      if (epoch !== selectionEpoch) return;
+      applyState(next);
     } catch (error) {
       if (error.status === 401) {
         showLogin();
@@ -454,7 +466,7 @@
   $('games-list').addEventListener('click', (event) => {
     const selectButton = event.target.closest('button[data-select]');
     if (selectButton) {
-      selectedId = selectButton.dataset.select;
+      selectGame(selectButton.dataset.select);
       refresh();
       return;
     }
@@ -468,7 +480,7 @@
         method: 'POST',
         body: JSON.stringify({ password }),
       })
-        .then(applyState)
+        .then(() => refresh())
         .catch((error) => {
           toast(error.message);
           refresh();
@@ -481,9 +493,9 @@
       if (!window.confirm('Close this game? A started game is archived first.')) return;
       const gameId = closeButton.dataset.close;
       api(`/api/admin/games/${encodeURIComponent(gameId)}/close`, { method: 'POST' })
-        .then((next) => {
-          if (selectedId === gameId) selectedId = null;
-          applyState(next);
+        .then(() => {
+          if (selectedId === gameId) selectGame(null);
+          refresh();
         })
         .catch((error) => {
           toast(error.message);

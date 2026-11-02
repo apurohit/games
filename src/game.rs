@@ -352,16 +352,48 @@ pub fn set_game_password(
     game_id: &str,
     password: &str,
 ) -> Result<(), ApiError> {
+    {
+        let game = state
+            .games
+            .iter()
+            .find(|game| game.id == game_id)
+            .ok_or_else(|| ApiError::not_found("Game not found"))?;
+        if game.status == Status::Finished {
+            return Err(ApiError::conflict("Game is finished"));
+        }
+    }
     let hash = auth::hash_password(clean_password(password)?);
     if password_in_use(state, &hash, Some(game_id)) {
         return Err(ApiError::conflict("Password already in use"));
     }
-    let game = get_game_mut(state, game_id)?;
-    if game.status == Status::Finished {
-        return Err(ApiError::conflict("Game is finished"));
-    }
-    game.password_hash = hash;
+    get_game_mut(state, game_id)?.password_hash = hash;
     Ok(())
+}
+
+/// If a game that just left `Finished` shares its password with another open
+/// game, drop it so password-only login stays unambiguous.
+pub fn release_conflicting_password(state: &mut State, game_id: &str) {
+    let Some(hash) = state
+        .games
+        .iter()
+        .find(|game| game.id == game_id)
+        .map(|game| game.password_hash.clone())
+    else {
+        return;
+    };
+    if hash.is_empty() {
+        return;
+    }
+    let conflict = state.games.iter().any(|game| {
+        game.id != game_id
+            && game.status != Status::Finished
+            && auth::hashes_match(&game.password_hash, &hash)
+    });
+    if conflict {
+        if let Some(game) = state.games.iter_mut().find(|game| game.id == game_id) {
+            game.password_hash.clear();
+        }
+    }
 }
 
 pub fn get_game_mut<'a>(state: &'a mut State, game_id: &str) -> Result<&'a mut Game, ApiError> {
@@ -388,6 +420,7 @@ pub enum LoginMatch<'a> {
 }
 
 pub fn find_login_game<'a>(state: &'a State, provided: &str) -> LoginMatch<'a> {
+    let provided = provided.trim();
     if provided.is_empty() {
         return LoginMatch::None;
     }
@@ -785,13 +818,47 @@ mod tests {
         );
 
         get_game_mut(&mut state, &second).unwrap().status = Status::Finished;
+        let finished_error = set_game_password(&mut state, &second, "brand-new").unwrap_err();
+        assert_eq!(finished_error.status.as_u16(), 409);
+        assert_eq!(finished_error.message, "Game is finished");
         assert_eq!(
-            set_game_password(&mut state, &second, "changed")
+            set_game_password(&mut state, "G-missing", "fresh")
                 .unwrap_err()
                 .status
                 .as_u16(),
-            409
+            404
         );
+    }
+
+    #[test]
+    fn reactivated_game_releases_a_reused_password() {
+        let mut state = State::new();
+        let first = create_game(&mut state, "alpha", Categories::default())
+            .unwrap()
+            .id
+            .clone();
+        get_game_mut(&mut state, &first).unwrap().status = Status::Finished;
+        create_game(&mut state, "alpha", Categories::default()).unwrap();
+
+        get_game_mut(&mut state, &first).unwrap().status = Status::Active;
+        release_conflicting_password(&mut state, &first);
+
+        assert!(state.games[0].password_hash.is_empty());
+        assert!(!state.games[1].password_hash.is_empty());
+    }
+
+    #[test]
+    fn login_trims_the_same_way_as_creation() {
+        let mut state = State::new();
+        create_game(&mut state, "  alpha  ", Categories::default()).unwrap();
+        assert!(matches!(
+            find_login_game(&state, "alpha"),
+            LoginMatch::Open(_)
+        ));
+        assert!(matches!(
+            find_login_game(&state, "  alpha  "),
+            LoginMatch::Open(_)
+        ));
     }
 
     #[test]

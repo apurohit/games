@@ -70,7 +70,8 @@ Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app be
 - Several games can be in progress at once. Each game has its own players, tickets, calls, claims and winners, and the admin selects which game to control from **Games**.
 - Before starting a game, the admin can force-logout individual players from **Active players**, or choose **Log out all players**. A logged-out browser must enter the game password again and rejoins as a new player.
 - A password identifies exactly one open game, so it must be unique among open games. The admin can change a game's password while it is open; this only affects future logins.
-- A browser session belongs to one game at a time: joining a different game replaces the previous login. Use another browser or device to play two rooms.
+- A browser session belongs to one game at a time: joining a different game replaces the previous login, and the earlier room keeps that player record. Use another browser or device to play two rooms.
+- If a finished game is reopened (clear a winner or undo a call) and another open game now uses its password, the reopened game's password is cleared so logins stay unambiguous; set a new one from **Games**.
 - Closing a game removes it from the dashboard. A started game is archived first; new logins to a finished game are rejected.
 - Numbers are drawn from 1-75. Columns are B (1-15), I (16-30), N (31-45), G (46-60), O (61-75). The center square is FREE.
 - Prizes: each row, each column, both diagonals, Full House, and Quick 5 / Jaldi 5 (any five marked). The enabled set is configurable (see above). Each enabled prize has one winner, and the game finishes when all are won.
@@ -83,7 +84,7 @@ Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app be
 
 Every game has a unique ID (`G-<started-at-ms>-<suffix>`). When a game finishes, or when the admin closes a started game, a snapshot is written to `<DATA_DIR>/games/<game-id>.json` containing the enabled categories, called numbers, players, claims and winners. Admin → **Past games** lists the archives newest first with the winners, players and game times.
 
-Archives are plain JSON, so they can be backed up or kept alongside `state.json`. The admin link is at `/admin/past-games`.
+Archives are plain JSON, so they can be backed up or kept alongside `state.json`; they never contain game password hashes. The admin link is at `/admin/past-games`.
 
 ## Local development
 

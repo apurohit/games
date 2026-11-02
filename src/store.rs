@@ -115,11 +115,17 @@ fn archive_name(game_id: &str) -> String {
     format!("{safe}.json")
 }
 
+pub fn is_archived(data_dir: &Path, game_id: &str) -> bool {
+    archives_dir(data_dir).join(archive_name(game_id)).exists()
+}
+
 pub fn archive_game(game: &Game, categories: &Categories, data_dir: &Path) -> io::Result<()> {
     let dir = archives_dir(data_dir);
     fs::create_dir_all(&dir)?;
+    let mut archived_game = game.clone();
+    archived_game.password_hash.clear();
     let archive = GameArchive {
-        game: game.clone(),
+        game: archived_game,
         categories: categories.clone(),
         archived_at: now_ms(),
     };
@@ -237,6 +243,31 @@ mod tests {
     }
 
     #[test]
+    fn legacy_categories_reset_below_schema_two() {
+        let dir = std::env::temp_dir().join(format!("bingo-legacy-schema-test-{}", random_hex(8)));
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = serde_json::json!({
+            "secret": "s",
+            "category_schema": 1,
+            "categories": { "jaldi5": true, "row1": false, "row2": false, "row3": false,
+                "row4": false, "row5": false, "col1": false, "col2": false, "col3": false,
+                "col4": false, "col5": false, "diagdown": false, "diagup": false,
+                "fullhouse": false },
+            "game": {
+                "id": "G-1", "number": 2, "started_at": 1, "started": false,
+                "status": "active", "called": [], "players": {}, "claims": [],
+                "winners": {}
+            }
+        });
+        fs::write(dir.join("state.json"), legacy.to_string()).unwrap();
+
+        let state = load(&dir);
+        assert!(!state.games[0].categories.jaldi5, "old schema resets categories");
+        assert!(state.games[0].categories.row1, "default categories apply");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn archive_round_trip_and_overwrite() {
         let dir = std::env::temp_dir().join(format!("bingo-archive-test-{}", random_hex(8)));
         fs::create_dir_all(&dir).unwrap();
@@ -247,15 +278,21 @@ mod tests {
         game.started = true;
         game.status = crate::model::Status::Finished;
         game.called.push(Call { n: 5, at: 1 });
+        game.password_hash = "secret-hash".to_string();
         state.games.push(game);
 
         archive_game(&state.games[0], &state.games[0].categories, &dir).unwrap();
+        assert!(is_archived(&dir, "G-1700000000000-abcd"));
         let archives = load_archives(&dir).unwrap();
         assert_eq!(archives.len(), 1);
         assert_eq!(archives[0].game.id, "G-1700000000000-abcd");
         assert_eq!(archives[0].game.status, crate::model::Status::Finished);
         assert_eq!(archives[0].game.called.len(), 1);
         assert_eq!(archives[0].categories.row1, state.games[0].categories.row1);
+        assert!(
+            archives[0].game.password_hash.is_empty(),
+            "archives must not contain password hashes"
+        );
 
         archive_game(&state.games[0], &state.games[0].categories, &dir).unwrap();
         assert_eq!(load_archives(&dir).unwrap().len(), 1);

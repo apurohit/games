@@ -195,7 +195,7 @@ pub fn require_player_key(
 
 pub fn is_admin(app: &AppState, headers: &HeaderMap) -> bool {
     parse_cookie(headers, "bingo_admin")
-        .map(|token| token_subject(&app.config.session_secret, "admin", &token).is_some())
+        .map(|token| verify_token(&app.config.session_secret, "admin", "", &token))
         .unwrap_or(false)
 }
 

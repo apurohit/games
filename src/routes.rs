@@ -367,13 +367,6 @@ fn persist(app: &AppState, state: &GameState) -> Result<(), ApiError> {
         eprintln!("state save failed: {err}");
         ApiError::server("Could not save game state")
     })?;
-    for game in &state.games {
-        if game.started && game.status == Status::Finished {
-            if let Err(err) = store::archive_game(game, &game.categories, &app.config.data_dir) {
-                eprintln!("could not archive finished game {}: {err}", game.id);
-            }
-        }
-    }
     Ok(())
 }
 
@@ -458,36 +451,29 @@ async fn player_login(
         .filter(|name| !name.is_empty())
         .map(|name| name.chars().take(24).collect::<String>());
 
-    let game_id = {
-        let state = app.state.lock().expect("state lock");
-        match game::find_login_game(&state, &body.password) {
-            game::LoginMatch::Open(game) => game.id.clone(),
-            game::LoginMatch::Ended => {
-                return ApiError::new(StatusCode::UNAUTHORIZED, "This game has ended")
-                    .into_response();
-            }
-            game::LoginMatch::None => {
-                return ApiError::new(StatusCode::UNAUTHORIZED, "Wrong password").into_response();
-            }
+    let mut state = app.state.lock().expect("state lock");
+    let game_id = match game::find_login_game(&state, &body.password) {
+        game::LoginMatch::Open(game) => game.id.clone(),
+        game::LoginMatch::Ended => {
+            return ApiError::new(StatusCode::UNAUTHORIZED, "This game has ended").into_response();
+        }
+        game::LoginMatch::None => {
+            return ApiError::new(StatusCode::UNAUTHORIZED, "Wrong password").into_response();
         }
     };
 
     {
-        let mut state = app.state.lock().expect("state lock");
-        {
-            let game = match game::get_game_mut(&mut state, &game_id) {
-                Ok(game) => game,
-                Err(err) => return err.into_response(),
-            };
-            let (player, _) =
-                game::ensure_player(game, &key, &ip, app.config.tickets_per_player);
-            if let Some(name) = name {
-                player.name = Some(name);
-            }
+        let game = match game::get_game_mut(&mut state, &game_id) {
+            Ok(game) => game,
+            Err(err) => return err.into_response(),
+        };
+        let (player, _) = game::ensure_player(game, &key, &ip, app.config.tickets_per_player);
+        if let Some(name) = name {
+            player.name = Some(name);
         }
-        if let Err(err) = persist(&app, &state) {
-            return err.into_response();
-        }
+    }
+    if let Err(err) = persist(&app, &state) {
+        return err.into_response();
     }
 
     let token = auth::issue_token(&app.config.session_secret, "player", &game_id, 2_592_000_000);
@@ -756,13 +742,20 @@ async fn admin_close_game(
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
     let mut state = app.state.lock().expect("state lock");
-    let removed = game::take_game(&mut state, &game_id)?;
-    if removed.started {
-        if let Err(err) = store::archive_game(&removed, &removed.categories, &app.config.data_dir)
-        {
-            eprintln!("could not archive closed game {}: {err}", removed.id);
+    {
+        let game = state
+            .games
+            .iter()
+            .find(|game| game.id == game_id)
+            .ok_or_else(|| ApiError::not_found("Game not found"))?;
+        if game.started {
+            store::archive_game(game, &game.categories, &app.config.data_dir).map_err(|err| {
+                eprintln!("could not archive game {}: {err}", game.id);
+                ApiError::server("Could not archive game")
+            })?;
         }
     }
+    let removed = game::take_game(&mut state, &game_id)?;
     persist(&app, &state)?;
     println!(
         "[bingo] Game closed — game {} ({})",
@@ -811,9 +804,14 @@ async fn admin_undo_call(
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
     let mut state = app.state.lock().expect("state lock");
-    {
+    let reactivated = {
         let game = game::get_game_mut(&mut state, &game_id)?;
+        let was_finished = game.status == Status::Finished;
         game::undo_last_call(game)?;
+        was_finished && game.status == Status::Active
+    };
+    if reactivated {
+        game::release_conflicting_password(&mut state, &game_id);
     }
     persist(&app, &state)?;
     Ok(Json(build_admin_state(&state, Some(&game_id))))
@@ -840,6 +838,11 @@ async fn admin_confirm_winner(
         }
     }
     if finished {
+        if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+            if let Err(err) = store::archive_game(game, &game.categories, &app.config.data_dir) {
+                eprintln!("could not archive finished game {}: {err}", game.id);
+            }
+        }
         println!("[bingo] Game finished — game {number} ({game_id})");
     }
     Ok(Json(build_admin_state(&state, Some(&game_id))))
@@ -854,9 +857,14 @@ async fn admin_clear_winner(
     let category =
         Category::from_key(&category).ok_or_else(|| ApiError::bad("Unknown category"))?;
     let mut state = app.state.lock().expect("state lock");
-    {
+    let reactivated = {
         let game = game::get_game_mut(&mut state, &game_id)?;
+        let was_finished = game.status == Status::Finished;
         game::clear_winner(game, category)?;
+        was_finished && game.status == Status::Active
+    };
+    if reactivated {
+        game::release_conflicting_password(&mut state, &game_id);
     }
     persist(&app, &state)?;
     Ok(Json(build_admin_state(&state, Some(&game_id))))

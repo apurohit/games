@@ -111,7 +111,10 @@ async fn main() {
         eprintln!("could not persist initial state: {err}");
     }
     for game in &state.games {
-        if game.started && game.status == model::Status::Finished {
+        if game.started
+            && game.status == model::Status::Finished
+            && !store::is_archived(&config.data_dir, &game.id)
+        {
             if let Err(err) = store::archive_game(game, &game.categories, &config.data_dir) {
                 eprintln!("could not archive finished game {}: {err}", game.id);
             }
