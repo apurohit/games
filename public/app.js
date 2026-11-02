@@ -231,6 +231,7 @@
     $('player-id').textContent = name || state.me.id;
     $('player-tag').textContent = name ? `#${state.me.id}` : '';
     $('game-number').textContent = state.game.number;
+    $('game-id').textContent = `· ${state.game.id}`;
 
     $('waiting').hidden = state.game.started;
     $('game-content').hidden = !state.game.started;

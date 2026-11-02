@@ -82,6 +82,11 @@ li { margin: 6px 0; }
   font-variant-numeric: tabular-nums;
 }
 
+.game-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
 .status-pill {
   padding: 3px 10px;
   border-radius: 999px;

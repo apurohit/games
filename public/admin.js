@@ -189,6 +189,7 @@
     if (!state) return;
     const started = Boolean(state.game.started);
     $('admin-game-number').textContent = state.game.number;
+    $('admin-game-id').textContent = `· ${state.game.id}`;
     $('admin-status').textContent = started ? state.game.status : 'lobby';
     $('admin-status').className = `status-pill ${started ? state.game.status : 'active'}`;
     $('admin-player-count').textContent = state.game.players.length;
