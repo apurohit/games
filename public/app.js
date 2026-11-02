@@ -138,7 +138,15 @@
 
   function renderTickets() {
     const called = calledSet();
-    $('tickets').innerHTML = state.me.tickets.map((ticket) => {
+    const maxTickets = state.me.maxTickets || 1;
+    const canAdd = !state.game.started && state.me.tickets.length < maxTickets;
+    const count = state.me.tickets.length;
+    const toolbar = maxTickets > 1
+      ? `<div class="tickets-toolbar"><span class="muted">${count} of ${maxTickets} cards</span>${canAdd
+        ? '<button id="add-ticket" type="button" class="small">Add card</button>'
+        : ''}</div>`
+      : '';
+    $('tickets').innerHTML = toolbar + state.me.tickets.map((ticket) => {
       const cells = [];
       for (let r = 0; r < 5; r += 1) {
         for (let c = 0; c < 5; c += 1) {
@@ -218,14 +226,14 @@
   }
 
   function renderWinners() {
-    $('winners').innerHTML = CATEGORIES.map((category) => {
-      const winner = state.winners[category.key];
-      const disabled = !state.settings.categories[category.key];
-      const suffix = disabled ? ' <span class="muted">(disabled)</span>' : '';
-      const value = winner ? `<strong>${esc(winner.playerName || winner.playerId)}</strong>` : '<span class="muted">—</span>';
-      const when = winner ? ` <span class="muted">${fmtTime(winner.at)}</span>` : '';
-      return `<li>${esc(LABELS[category.key])}${suffix}: ${value}${when}</li>`;
-    }).join('');
+    $('winners').innerHTML = CATEGORIES
+      .filter((category) => state.settings.categories[category.key])
+      .map((category) => {
+        const winner = state.winners[category.key];
+        const value = winner ? `<strong>${esc(winner.playerName || winner.playerId)}</strong>` : '<span class="muted">—</span>';
+        const when = winner ? ` <span class="muted">${fmtTime(winner.at)}</span>` : '';
+        return `<li>${esc(category.label)}: ${value}${when}</li>`;
+      }).join('');
   }
 
   function renderBanner() {
@@ -429,7 +437,10 @@
 
     $('trivia-card').hidden = true;
     stopTriviaTimer();
-    if (!state.game.started) return;
+    if (!state.game.started) {
+      renderTickets();
+      return;
+    }
 
     $('called-count').textContent = state.game.calledCount;
     const last = state.game.lastCall;
@@ -536,6 +547,18 @@
           col: Number(button.dataset.col),
         }),
       }));
+    } catch (error) {
+      toast(error.message);
+      refresh();
+    }
+  });
+
+  $('tickets').addEventListener('click', async (event) => {
+    const button = event.target.closest('#add-ticket');
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    try {
+      applyState(await api('/api/tickets', { method: 'POST' }));
     } catch (error) {
       toast(error.message);
       refresh();

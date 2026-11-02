@@ -205,15 +205,15 @@
   }
 
   function renderWinners() {
-    $('winners').innerHTML = CATEGORIES.map((category) => {
-      const winner = state.winners[category.key];
-      const disabled = !state.settings.categories[category.key];
-      const suffix = disabled ? ' <span class="muted">(disabled)</span>' : '';
-      if (!winner) {
-        return `<li>${esc(LABELS[category.key])}${suffix}: <span class="muted">—</span></li>`;
-      }
-      return `<li>${esc(LABELS[category.key])}${suffix}: ${playerLabel(winner.playerName, winner.playerId)} <span class="muted">${esc(winner.claimId)} · ${fmtTime(winner.at)}</span></li>`;
-    }).join('');
+    $('winners').innerHTML = CATEGORIES
+      .filter((category) => state.settings.categories[category.key])
+      .map((category) => {
+        const winner = state.winners[category.key];
+        if (!winner) {
+          return `<li>${esc(LABELS[category.key])}: <span class="muted">—</span></li>`;
+        }
+        return `<li>${esc(LABELS[category.key])}: ${playerLabel(winner.playerName, winner.playerId)} <span class="muted">${esc(winner.claimId)} · ${fmtTime(winner.at)}</span></li>`;
+      }).join('');
   }
 
   function renderHistory() {

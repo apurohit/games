@@ -23,7 +23,7 @@ The host directory must be writable by uid 1000 (the container's `bingo` user); 
 |---|---|---|
 | `ADMIN_PASSWORD` | required | Admin UI password. |
 | `SESSION_SECRET` | generated | Optional cookie-signing secret. If unset, one is generated and stored next to the game state. |
-| `TICKETS_PER_PLAYER` | `1` | Tickets issued per player (1-6) when they join a game. |
+| `TICKETS_PER_PLAYER` | `1` | Maximum cards per player (1-6). Players start with one card and can add more in the lobby up to this limit. |
 | `CATEGORIES` | rows, columns, full house | Default comma-separated prize categories for newly created games. See below. |
 | `PORT` | `3000` | HTTP port. |
 | `DATA_DIR` | `data` | Directory for `state.json` and the `games/` archive (Docker image sets `/data`). |
@@ -66,7 +66,7 @@ Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app be
 
 ## Game rules
 
-- The admin creates each game in the **Games** panel with its own password. Creating a game opens a lobby; players who enter that password get a ticket and see "Awaiting new game…" until the admin picks its prize categories and presses Start Game.
+- The admin creates each game in the **Games** panel with its own password. Creating a game opens a lobby; players who enter that password get one ticket and see "Awaiting new game…" until the admin picks its prize categories and presses Start Game. While the lobby is open, a player can add more cards up to `TICKETS_PER_PLAYER`.
 - Several games can be in progress at once. Each game has its own players, tickets, calls, claims and winners, and the admin selects which game to control from **Games**.
 - Before starting a game, the admin can force-logout individual players from **Active players**, or choose **Log out all players**. A logged-out browser must enter the game password again and rejoins as a new player.
 - A password identifies exactly one open game, so it must be unique among open games. The admin can change a game's password while it is open; this only affects future logins.

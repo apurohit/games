@@ -268,6 +268,14 @@ button.small {
   margin-bottom: 16px;
 }
 
+.tickets-toolbar {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
 .ticket {
   flex: 1 1 320px;
   max-width: 420px;

@@ -84,7 +84,7 @@ pub fn ensure_player<'a>(
     game: &'a mut Game,
     key: &str,
     ip: &str,
-    tickets_per_player: usize,
+    _tickets_per_player: usize,
 ) -> (&'a mut Player, bool) {
     if !game.players.contains_key(key) {
         let mut id = random_player_id();
@@ -92,7 +92,7 @@ pub fn ensure_player<'a>(
             id = random_player_id();
         }
         let tickets = if game.kind == GameKind::Bingo {
-            (0..tickets_per_player).map(|_| generate_ticket()).collect()
+            vec![generate_ticket()]
         } else {
             Vec::new()
         };
@@ -113,6 +113,27 @@ pub fn ensure_player<'a>(
         player.ip = ip.to_string();
     }
     (player, changed)
+}
+
+pub fn add_ticket<'a>(game: &'a mut Game, key: &str, limit: usize) -> Result<&'a Ticket, ApiError> {
+    require_kind(game, GameKind::Bingo)?;
+    if game.started {
+        return Err(ApiError::conflict(
+            "Cannot add a card after the game has started",
+        ));
+    }
+    let player = game
+        .players
+        .get_mut(key)
+        .ok_or_else(|| ApiError::not_found("Player not found"))?;
+    if player.tickets.len() >= limit {
+        return Err(ApiError::conflict(format!(
+            "You can have at most {limit} card{}",
+            if limit == 1 { "" } else { "s" }
+        )));
+    }
+    player.tickets.push(generate_ticket());
+    Ok(player.tickets.last().expect("just pushed"))
 }
 
 fn player_qualifies(game: &Game, player_id: &str, category: Category) -> bool {
@@ -1037,9 +1058,35 @@ mod tests {
     }
 
     #[test]
+    fn players_start_with_one_ticket_and_add_up_to_the_limit() {
+        let mut game = Game::new(1, GameKind::Bingo, Categories::default());
+        let (player, _) = ensure_player(&mut game, "k", "127.0.0.1", 4);
+        assert_eq!(player.tickets.len(), 1);
+
+        add_ticket(&mut game, "k", 3).unwrap();
+        assert_eq!(game.players["k"].tickets.len(), 2);
+        add_ticket(&mut game, "k", 3).unwrap();
+        assert_eq!(game.players["k"].tickets.len(), 3);
+        assert_eq!(
+            add_ticket(&mut game, "k", 3).unwrap_err().status.as_u16(),
+            409
+        );
+
+        game.started = true;
+        assert_eq!(
+            add_ticket(&mut game, "k", 6).unwrap_err().status.as_u16(),
+            409
+        );
+    }
+
+    #[test]
     fn trivia_players_get_no_tickets() {
         let mut game = Game::new(1, GameKind::Trivia, Categories::default());
         let (player, _) = ensure_player(&mut game, "k", "127.0.0.1", 3);
         assert!(player.tickets.is_empty());
+        assert_eq!(
+            add_ticket(&mut game, "k", 3).unwrap_err().status.as_u16(),
+            400
+        );
     }
 }

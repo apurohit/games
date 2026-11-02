@@ -234,6 +234,7 @@ struct MeView {
     id: String,
     name: Option<String>,
     tickets: Vec<TicketView>,
+    max_tickets: usize,
     claims: Vec<ClaimView>,
 }
 
@@ -491,7 +492,12 @@ fn claim_view(game: &Game, claim: &Claim) -> ClaimView {
     }
 }
 
-fn build_player_state(game: &Game, player: &Player, player_key: &str) -> PlayerState {
+fn build_player_state(
+    game: &Game,
+    player: &Player,
+    player_key: &str,
+    max_tickets: usize,
+) -> PlayerState {
     PlayerState {
         game: game_view(game),
         settings: SettingsView {
@@ -504,6 +510,11 @@ fn build_player_state(game: &Game, player: &Player, player_key: &str) -> PlayerS
             id: player.id.clone(),
             name: player.name.clone(),
             tickets: player.tickets.iter().map(ticket_view).collect(),
+            max_tickets: if game.kind == GameKind::Bingo {
+                max_tickets
+            } else {
+                0
+            },
             claims: game
                 .claims
                 .iter()
@@ -947,7 +958,44 @@ async fn player_state(
     ensure_player_persisted(&app, &mut state, &game_id, &key, &ip)?;
     tick_game(&app, &mut state, &game_id)?;
     let (game, player) = player_in_game(&state, &game_id, &key)?;
-    Ok(Json(build_player_state(game, player, &key)))
+    Ok(Json(build_player_state(
+        game,
+        player,
+        &key,
+        app.config.tickets_per_player,
+    )))
+}
+
+async fn add_ticket(
+    AxumState(app): AxumState<Arc<AppState>>,
+    Extension(SessionId(sid)): Extension<SessionId>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Result<Json<PlayerState>, ApiError> {
+    let (game_id, key, ip) = player_identity(&app, &headers, &sid, addr)?;
+    let mut state = app.state.lock().expect("state lock");
+    ensure_player_persisted(&app, &mut state, &game_id, &key, &ip)?;
+    {
+        let game = game::get_game_mut(&mut state, &game_id)?;
+        game::add_ticket(game, &key, app.config.tickets_per_player)?;
+    }
+    persist(&app, &state)?;
+    let (game, player) = player_in_game(&state, &game_id, &key)?;
+    let name = player.name.clone().unwrap_or_else(|| player.id.clone());
+    println!(
+        "[bingo] Card added — {name} ({}) in game {} ({}) · {}/{} cards",
+        player.id,
+        game.number,
+        game.id,
+        player.tickets.len(),
+        app.config.tickets_per_player
+    );
+    Ok(Json(build_player_state(
+        game,
+        player,
+        &key,
+        app.config.tickets_per_player,
+    )))
 }
 
 #[derive(Deserialize)]
@@ -1016,7 +1064,12 @@ async fn daub(
 
     persist(&app, &state)?;
     let (game, player) = player_in_game(&state, &game_id, &key)?;
-    Ok(Json(build_player_state(game, player, &key)))
+    Ok(Json(build_player_state(
+        game,
+        player,
+        &key,
+        app.config.tickets_per_player,
+    )))
 }
 
 #[derive(Deserialize)]
@@ -1051,7 +1104,12 @@ async fn claim(
         claim.category.label(),
         game.number
     );
-    Ok(Json(build_player_state(game, player, &key)))
+    Ok(Json(build_player_state(
+        game,
+        player,
+        &key,
+        app.config.tickets_per_player,
+    )))
 }
 
 #[derive(Deserialize)]
@@ -1507,7 +1565,12 @@ async fn trivia_answer(
             elapsed as f64 / 1000.0
         );
     }
-    Ok(Json(build_player_state(game, player, &key)))
+    Ok(Json(build_player_state(
+        game,
+        player,
+        &key,
+        app.config.tickets_per_player,
+    )))
 }
 
 async fn admin_past_games(
@@ -1581,6 +1644,7 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
         .route("/api/player/login", post(player_login))
         .route("/api/player/logout", post(player_logout))
         .route("/api/state", get(player_state))
+        .route("/api/tickets", post(add_ticket))
         .route("/api/daub", post(daub))
         .route("/api/claim", post(claim))
         .route("/api/trivia/answer", post(trivia_answer))
