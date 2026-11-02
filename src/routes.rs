@@ -311,6 +311,15 @@ fn build_admin_state(state: &GameState) -> AdminState {
     }
 }
 
+fn archive_started_game(app: &AppState, state: &GameState) {
+    if !state.game.started {
+        return;
+    }
+    if let Err(err) = store::archive_game(&state.game, &state.categories, &app.config.data_dir) {
+        eprintln!("could not archive game {}: {err}", state.game.id);
+    }
+}
+
 fn persist(app: &AppState, state: &GameState) -> Result<(), ApiError> {
     store::save(state, &app.config.data_dir).map_err(|err| {
         eprintln!("state save failed: {err}");
@@ -391,6 +400,7 @@ async fn reset_post(AxumState(app): AxumState<Arc<AppState>>, headers: HeaderMap
         return Redirect::to("/admin").into_response();
     }
     let mut state = app.state.lock().expect("state lock");
+    archive_started_game(&app, &state);
     game::reset_game(&mut state, app.config.tickets_per_player);
     if let Err(err) = persist(&app, &state) {
         return err.into_response();
@@ -737,12 +747,7 @@ async fn admin_reset(
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
     let mut state = app.state.lock().expect("state lock");
-    if state.game.started {
-        if let Err(err) = store::archive_game(&state.game, &state.categories, &app.config.data_dir)
-        {
-            eprintln!("could not archive game {}: {err}", state.game.id);
-        }
-    }
+    archive_started_game(&app, &state);
     game::reset_game(&mut state, app.config.tickets_per_player);
     persist(&app, &state)?;
     Ok(Json(build_admin_state(&state)))
