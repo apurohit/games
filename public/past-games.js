@@ -60,7 +60,7 @@
   }
 
   async function load() {
-    const response = await fetch('/api/admin/games');
+    const response = await fetch('/api/admin/past-games');
     if (response.status === 401) {
       location.href = '/admin';
       return;

@@ -29,6 +29,16 @@
 
       <div id="game-banner" class="banner" hidden></div>
 
+      <section class="card" id="games-card">
+        <h2>Games</h2>
+        <form id="create-game-form" class="row">
+          <input id="new-game-password" type="password" placeholder="Game password" autocomplete="new-password" maxlength="64" required>
+          <button type="submit">Create game</button>
+        </form>
+        <ul id="games-list" class="winners-list"></ul>
+      </section>
+
+      <div id="game-panel" hidden>
       <div class="two-col">
         <section class="card call-panel" id="call-panel">
           <h2>Call</h2>
@@ -78,8 +88,9 @@
         <h2>Call history</h2>
         <ol id="history" class="history"></ol>
       </section>
+      </div>
 
-      <p><a href="/admin/past-games">Past games</a> · <a href="/admin/reset" class="danger-link">Reset game</a></p>
+      <p><a href="/admin/past-games">Past games</a></p>
     </section>
 
     <div id="toast" class="toast" hidden></div>

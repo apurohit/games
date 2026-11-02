@@ -28,11 +28,17 @@
   const LABELS = Object.fromEntries(CATEGORIES.map((category) => [category.key, category.label]));
 
   let state = null;
+  let selectedId = null;
   let pollTimer = null;
   let lastSpoken = null;
   let toastTimer = null;
   let catDirty = false;
   let audioEnabled = false;
+  try {
+    selectedId = localStorage.getItem('bingo.selectedGame');
+  } catch (_) {
+    // Storage may be unavailable; the server picks the first game.
+  }
   try {
     audioEnabled = localStorage.getItem('bingo.callAudio') === 'true';
   } catch (_) {
@@ -102,6 +108,31 @@
   function showApp() {
     $('admin-login').hidden = true;
     $('admin-app').hidden = false;
+  }
+
+  function gamePath(suffix = '') {
+    return `/api/admin/games/${encodeURIComponent(state.selectedId)}${suffix}`;
+  }
+
+  function renderGames() {
+    const games = state.games || [];
+    if (games.length === 0) {
+      $('games-list').innerHTML = '<li class="muted">No games yet. Create one to open a lobby.</li>';
+      return;
+    }
+    $('games-list').innerHTML = games.map((game) => {
+      const selected = game.id === state.selectedId;
+      const status = game.started ? game.status : 'lobby';
+      const password = game.hasPassword ? '' : ' <span class="badge">password not set</span>';
+      const select = selected
+        ? '<span class="badge">Selected</span>'
+        : `<button type="button" class="small" data-select="${esc(game.id)}">Select</button>`;
+      const passwordButton = game.status === 'finished'
+        ? ''
+        : `<button type="button" class="small ghost" data-password="${esc(game.id)}">${game.hasPassword ? 'Change password' : 'Set password'}</button>`;
+      const players = `${game.players} player${game.players === 1 ? '' : 's'}`;
+      return `<li><strong>Game ${game.number}</strong> <span class="muted">${esc(game.id)}</span> <span class="status-pill">${esc(status)}</span> <span class="muted">${players} · ${game.calledCount} called</span>${password} ${select} ${passwordButton} <button type="button" class="small danger" data-close="${esc(game.id)}">Close</button></li>`;
+    }).join('');
   }
 
   function renderBoard() {
@@ -214,13 +245,21 @@
 
   function render() {
     if (!state) return;
-    const started = Boolean(state.game.started);
-    const terminal = state.game.status === 'finished';
-    $('admin-game-number').textContent = state.game.number;
-    $('admin-game-id').textContent = `· ${state.game.id}`;
-    $('admin-status').textContent = started ? state.game.status : 'lobby';
-    $('admin-status').className = `status-pill ${started ? state.game.status : 'active'}`;
-    $('admin-player-count').textContent = state.game.players.length;
+    renderGames();
+    const game = state.game;
+    if (!game) {
+      $('game-panel').hidden = true;
+      $('game-banner').hidden = true;
+      return;
+    }
+    $('game-panel').hidden = false;
+    const started = Boolean(game.started);
+    const terminal = game.status === 'finished';
+    $('admin-game-number').textContent = game.number;
+    $('admin-game-id').textContent = `· ${game.id}`;
+    $('admin-status').textContent = started ? game.status : 'lobby';
+    $('admin-status').className = `status-pill ${started ? game.status : 'active'}`;
+    $('admin-player-count').textContent = game.players.length;
     renderBanner();
     $('start-controls').hidden = started;
     $('call-controls').hidden = !started;
@@ -235,11 +274,11 @@
       renderCategories();
       return;
     }
-    const last = state.game.lastCall;
+    const last = game.lastCall;
     $('last-call').textContent = last ? `${last.letter} ${last.n}` : '—';
     $('last-call').classList.toggle('no-call', !last);
     $('call-next').disabled = terminal || state.remaining === 0;
-    $('undo-call').disabled = state.game.calledCount === 0;
+    $('undo-call').disabled = game.calledCount === 0;
     renderBoard();
     renderClaims();
     renderWinners();
@@ -248,22 +287,33 @@
 
   function applyState(next) {
     const firstLoad = state === null;
-    const gameChanged = state !== null && state.game.id !== next.game.id;
+    const gameChanged = state !== null && state.selectedId !== next.selectedId;
     state = next;
+    selectedId = next.selectedId || null;
+    try {
+      if (selectedId) {
+        localStorage.setItem('bingo.selectedGame', selectedId);
+      } else {
+        localStorage.removeItem('bingo.selectedGame');
+      }
+    } catch (_) {
+      // Storage may be unavailable; selection still works for this session.
+    }
     if (gameChanged) catDirty = false;
     showApp();
     render();
 
-    const key = `${next.game.id}:${next.game.calledCount}`;
-    if (!firstLoad && !gameChanged && lastSpoken !== key && next.game.lastCall) {
+    const key = `${next.selectedId}:${next.game ? next.game.calledCount : 0}`;
+    if (!firstLoad && !gameChanged && lastSpoken !== key && next.game && next.game.lastCall) {
       speak(`${next.game.lastCall.letter} ${next.game.lastCall.n}`);
     }
     lastSpoken = key;
   }
 
   async function refresh() {
+    const query = selectedId ? `?game=${encodeURIComponent(selectedId)}` : '';
     try {
-      applyState(await api('/api/admin/state'));
+      applyState(await api(`/api/admin/state${query}`));
     } catch (error) {
       if (error.status === 401) {
         showLogin();
@@ -277,12 +327,9 @@
     if (!pollTimer) pollTimer = setInterval(refresh, 2000);
   }
 
-  async function post(path, body) {
+  async function post(suffix) {
     try {
-      applyState(await api(path, {
-        method: 'POST',
-        body: body === undefined ? undefined : JSON.stringify(body),
-      }));
+      applyState(await api(gamePath(suffix), { method: 'POST' }));
     } catch (error) {
       toast(error.message);
       refresh();
@@ -316,8 +363,8 @@
     location.reload();
   });
 
-  $('call-next').addEventListener('click', () => post('/api/admin/call'));
-  $('undo-call').addEventListener('click', () => post('/api/admin/undo-call'));
+  $('call-next').addEventListener('click', () => post('/call'));
+  $('undo-call').addEventListener('click', () => post('/undo-call'));
 
   $('call-audio').checked = audioEnabled;
   $('call-audio').addEventListener('change', (event) => {
@@ -347,11 +394,11 @@
     }
     $('start-game').disabled = true;
     try {
-      await api('/api/admin/categories', {
+      await api(gamePath('/categories'), {
         method: 'POST',
         body: JSON.stringify(categories),
       });
-      const next = await api('/api/admin/start', { method: 'POST' });
+      const next = await api(gamePath('/start'), { method: 'POST' });
       catDirty = false;
       applyState(next);
     } catch (error) {
@@ -372,7 +419,7 @@
       return;
     }
     try {
-      const next = await api('/api/admin/categories', {
+      const next = await api(gamePath('/categories'), {
         method: 'POST',
         body: JSON.stringify(categories),
       });
@@ -386,35 +433,87 @@
   $('active-players').addEventListener('click', (event) => {
     const button = event.target.closest('button[data-logout]');
     if (button) {
-      post(`/api/admin/players/${encodeURIComponent(button.dataset.logout)}/logout`);
+      post(`/players/${encodeURIComponent(button.dataset.logout)}/logout`);
     }
   });
 
-  $('logout-all-players').addEventListener('click', () => post('/api/admin/players/logout-all'));
+  $('logout-all-players').addEventListener('click', () => post('/players/logout-all'));
 
   $('claims').addEventListener('click', (event) => {
     const confirmButton = event.target.closest('button[data-claim]');
     if (confirmButton) {
-      post(`/api/admin/claims/${encodeURIComponent(confirmButton.dataset.claim)}/winner`);
+      post(`/claims/${encodeURIComponent(confirmButton.dataset.claim)}/winner`);
       return;
     }
     const clearButton = event.target.closest('button[data-clear]');
     if (clearButton) {
-      post(`/api/admin/winners/${encodeURIComponent(clearButton.dataset.clear)}/clear`);
+      post(`/winners/${encodeURIComponent(clearButton.dataset.clear)}/clear`);
     }
   });
 
-  if (new URLSearchParams(location.search).get('reset') === '1') {
-    toast('New game ready — choose prizes and press Start Game');
-  }
+  $('games-list').addEventListener('click', (event) => {
+    const selectButton = event.target.closest('button[data-select]');
+    if (selectButton) {
+      selectedId = selectButton.dataset.select;
+      refresh();
+      return;
+    }
+
+    const passwordButton = event.target.closest('button[data-password]');
+    if (passwordButton) {
+      const gameId = passwordButton.dataset.password;
+      const password = window.prompt('New game password (1-64 characters)');
+      if (password === null) return;
+      api(`/api/admin/games/${encodeURIComponent(gameId)}/password`, {
+        method: 'POST',
+        body: JSON.stringify({ password }),
+      })
+        .then(applyState)
+        .catch((error) => {
+          toast(error.message);
+          refresh();
+        });
+      return;
+    }
+
+    const closeButton = event.target.closest('button[data-close]');
+    if (closeButton) {
+      if (!window.confirm('Close this game? A started game is archived first.')) return;
+      const gameId = closeButton.dataset.close;
+      api(`/api/admin/games/${encodeURIComponent(gameId)}/close`, { method: 'POST' })
+        .then((next) => {
+          if (selectedId === gameId) selectedId = null;
+          applyState(next);
+        })
+        .catch((error) => {
+          toast(error.message);
+          refresh();
+        });
+    }
+  });
+
+  $('create-game-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const input = $('new-game-password');
+    const button = $('create-game-form').querySelector('button');
+    button.disabled = true;
+    try {
+      const next = await api('/api/admin/games', {
+        method: 'POST',
+        body: JSON.stringify({ password: input.value }),
+      });
+      input.value = '';
+      catDirty = false;
+      applyState(next);
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   (async () => {
-    try {
-      applyState(await api('/api/admin/state'));
-      startPolling();
-    } catch (error) {
-      showLogin();
-      if (error.status !== 401) toast(error.message);
-    }
+    await refresh();
+    startPolling();
   })();
 })();
