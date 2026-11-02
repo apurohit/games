@@ -100,6 +100,7 @@ struct PastGameView {
     players: Vec<PlayerView>,
     claims: Vec<ClaimView>,
     winners: WinnersView,
+    trivia: Option<TriviaSummaryView>,
 }
 
 #[derive(Serialize)]
@@ -355,11 +356,13 @@ fn trivia_result_view(game: &Game, my_choice: Option<u8>) -> Option<TriviaResult
     })
 }
 
-fn trivia_summary_view(game: &Game, player_key: Option<&str>) -> Option<TriviaSummaryView> {
-    if game.trivia.phase != TriviaPhase::Done {
-        return None;
-    }
-    Some(TriviaSummaryView {
+fn trivia_summary_data(game: &Game, player_key: Option<&str>) -> TriviaSummaryView {
+    let asked = if game.trivia.phase == TriviaPhase::Done {
+        game.trivia.questions.len()
+    } else {
+        (game.trivia.current + 1).min(game.trivia.questions.len())
+    };
+    TriviaSummaryView {
         total_correct: trivia::total_correct(game),
         scores: trivia::scores(game)
             .into_iter()
@@ -376,6 +379,7 @@ fn trivia_summary_view(game: &Game, player_key: Option<&str>) -> Option<TriviaSu
             .trivia
             .questions
             .iter()
+            .take(asked)
             .enumerate()
             .map(|(index, question)| TriviaQuestionSummaryView {
                 number: index + 1,
@@ -393,7 +397,14 @@ fn trivia_summary_view(game: &Game, player_key: Option<&str>) -> Option<TriviaSu
                     .and_then(|(key, at)| trivia_answer_view(game, key, at)),
             })
             .collect(),
-    })
+    }
+}
+
+fn trivia_summary_view(game: &Game, player_key: Option<&str>) -> Option<TriviaSummaryView> {
+    if game.trivia.phase != TriviaPhase::Done {
+        return None;
+    }
+    Some(trivia_summary_data(game, player_key))
 }
 
 fn build_trivia_player_view(game: &Game, player_key: &str) -> Option<TriviaPlayerView> {
@@ -535,6 +546,8 @@ fn past_game_view(archive: &GameArchive) -> PastGameView {
             .map(|claim| claim_view(&archive.game, claim))
             .collect(),
         winners: winners_view(&archive.game),
+        trivia: (archive.game.kind == GameKind::Trivia)
+            .then(|| trivia_summary_data(&archive.game, None)),
     }
 }
 

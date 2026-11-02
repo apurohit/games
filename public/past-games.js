@@ -25,11 +25,44 @@
   }[ch]));
 
   const fmtTime = (ms) => new Date(ms).toLocaleString();
+  const elapsedLabel = (ms) => `${(ms / 1000).toFixed(1)}s`;
 
   function playerLabel(name, id) {
     return name
       ? `<strong>${esc(name)}</strong> <span class="muted">#${esc(id)}</span>`
       : `<strong>${esc(id)}</strong>`;
+  }
+
+  function triviaBlock(summary) {
+    if (!summary) return '';
+    const scores = summary.scores || [];
+    const questions = summary.questions || [];
+    const best = scores.length ? scores[0].correct : 0;
+    const leaders = scores.filter((score) => score.correct === best);
+    const total = summary.totalCorrect || 0;
+    const fastest = questions.filter((question) => question.quickest).length;
+    const standings = scores.length
+      ? scores.map((score) => (
+        `<li>${playerLabel(score.playerName, score.playerId)}<span class="trivia-time">${score.correct} correct</span></li>`
+      )).join('')
+      : '<li class="muted">No players</li>';
+    const quickest = questions.length
+      ? questions.map((question) => (
+        `<li><span class="trivia-question">Q${question.number}. ${esc(question.prompt)}</span>${question.quickest
+          ? `<span class="trivia-time">${playerLabel(question.quickest.playerName, question.quickest.playerId)} · ${elapsedLabel(question.quickest.elapsedMs)}</span>`
+          : '<span class="trivia-time muted">No correct answers</span>'}</li>`
+      )).join('')
+      : '<li class="muted">No questions answered</li>';
+    return `<div class="label">Trivia summary</div>
+      <div class="game-meta muted">
+        <div>${fastest} fastest correct answer${fastest === 1 ? '' : 's'}</div>
+        <div>${total} correct answer${total === 1 ? '' : 's'} across ${questions.length} question${questions.length === 1 ? '' : 's'}</div>
+        <div>${leaders.length ? `Most correct: ${leaders.map((score) => playerLabel(score.playerName, score.playerId)).join(', ')} (${best})` : 'No correct answers'}</div>
+      </div>
+      <div class="label">Correct answers by player</div>
+      <ol class="trivia-standings">${standings}</ol>
+      <div class="label">Quickest correct answer per question</div>
+      <ol class="trivia-standings">${quickest}</ol>`;
   }
 
   function renderGame(game) {
@@ -51,6 +84,7 @@
       ? ''
       : `<div class="label">Winners</div>
       <ul class="winners-list">${winnerRows}</ul>`;
+    const triviaSummary = isTrivia ? triviaBlock(game.trivia) : '';
 
     return `<article class="card">
       <h2>Game ${game.number} <span class="muted">${esc(game.id)}</span> <span class="status-pill">${isTrivia ? 'Trivia' : 'Bingo'}</span></h2>
@@ -61,6 +95,7 @@
         <div>${summary}</div>
       </div>
       ${winnersBlock}
+      ${triviaSummary}
       <div class="label">Players</div>
       <p class="muted">${players}</p>
     </article>`;
