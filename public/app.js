@@ -263,11 +263,57 @@
     triviaTimer = setInterval(tick, 250);
   }
 
+  function triviaPlayerLabel(answer) {
+    return answer.playerName
+      ? `<strong>${esc(answer.playerName)}</strong> <span class="muted">#${esc(answer.playerId)}</span>`
+      : `<strong>#${esc(answer.playerId)}</strong>`;
+  }
+
+  function elapsedLabel(ms) {
+    return `${(ms / 1000).toFixed(1)}s`;
+  }
+
+  function correctAnswerList(answers) {
+    if (!answers.length) return '<div class="muted">No correct answers</div>';
+    return `<ol class="trivia-correct-list">${answers.map((answer) => (
+      `<li>${triviaPlayerLabel(answer)}<span class="trivia-time">${elapsedLabel(answer.elapsedMs)}</span></li>`
+    )).join('')}</ol>`;
+  }
+
+  function renderTriviaSummary(summary) {
+    const element = $('trivia-summary');
+    if (!summary) {
+      element.hidden = true;
+      return;
+    }
+    const scores = summary.scores || [];
+    const best = scores.length ? scores[0].correct : 0;
+    const leaders = scores.filter((score) => score.correct === best);
+    const total = summary.totalCorrect || 0;
+    $('trivia-summary-total').textContent =
+      `${total} correct answer${total === 1 ? '' : 's'} across ${summary.questions.length} question${summary.questions.length === 1 ? '' : 's'}`;
+    $('trivia-summary-top').innerHTML = leaders.length
+      ? `Most correct: ${leaders.map((score) => triviaPlayerLabel(score)).join(', ')} (${best})`
+      : 'No correct answers';
+    $('trivia-standings').innerHTML = scores.length
+      ? scores.map((score) => (
+        `<li>${triviaPlayerLabel(score)}<span class="trivia-time">${score.correct} correct</span></li>`
+      )).join('')
+      : '<li class="muted">No players</li>';
+    $('trivia-quickest-list').innerHTML = summary.questions.map((question) => (
+      `<li><span class="trivia-question">Q${question.number}. ${esc(question.prompt)}</span>${question.quickest
+        ? `<span class="trivia-time">${triviaPlayerLabel(question.quickest)} · ${elapsedLabel(question.quickest.elapsedMs)}</span>`
+        : '<span class="trivia-time muted">No correct answers</span>'}</li>`
+    )).join('');
+    element.hidden = false;
+  }
+
   function renderTrivia() {
     const trivia = state.trivia;
     const card = $('trivia-card');
     if (!trivia || !trivia.question) {
       card.hidden = true;
+      $('trivia-summary').hidden = true;
       stopTriviaTimer();
       return;
     }
@@ -298,18 +344,16 @@
 
     const resultElement = $('trivia-result');
     if (revealed && result) {
+      const answers = result.correctAnswers || [];
       const counts = result.counts.map((count, index) => {
         const mark = index === result.correct ? '<strong>' : '';
         const close = index === result.correct ? '</strong>' : '';
         return `${mark}${'ABCD'[index]} ${count}${close}`;
       }).join(' · ');
-      const quickest = result.quickest
-        ? `Fastest correct: ${esc(result.quickest.playerName || `#${result.quickest.playerId}`)} (${(result.quickest.elapsedMs / 1000).toFixed(1)}s)`
-        : 'No correct answers';
       const own = result.myCorrect === null
         ? ''
         : `<div>${result.myCorrect ? 'Your answer was correct.' : 'Your answer was wrong.'}</div>`;
-      resultElement.innerHTML = `<div>${counts}</div>${own}<div class="muted">${quickest}</div>`;
+      resultElement.innerHTML = `<div>${counts}</div>${own}<div class="muted">${answers.length} correct answer${answers.length === 1 ? '' : 's'} · fastest first</div>${correctAnswerList(answers)}`;
       resultElement.hidden = false;
     } else {
       resultElement.hidden = true;
@@ -317,6 +361,7 @@
     }
 
     $('trivia-waiting').hidden = trivia.phase !== 'revealed';
+    renderTriviaSummary(trivia.summary);
   }
 
   function showGameKind() {

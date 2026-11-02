@@ -373,6 +373,16 @@ button.small {
 .trivia-timer { font-variant-numeric: tabular-nums; margin-bottom: 8px; }
 .trivia-result { font-variant-numeric: tabular-nums; display: grid; gap: 4px; }
 .trivia-actions { margin-top: 12px; }
+.trivia-summary { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
+.trivia-summary h2 { margin-bottom: 8px; }
+.trivia-summary h3 { margin: 14px 0 4px; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.trivia-highlight { font-weight: 700; }
+.trivia-correct-list,
+.trivia-standings { list-style-position: inside; padding-left: 0; font-variant-numeric: tabular-nums; }
+.trivia-correct-list li,
+.trivia-standings li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.trivia-standings .trivia-question { flex: 1; }
+.trivia-time { color: var(--muted); white-space: nowrap; }
 
 select {
   padding: 10px 12px;
@@ -417,6 +427,30 @@ select {
 }
 
 #admin-game-content.terminal #winners-card { order: -1; }
+
+.trivia-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.trivia-col-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.trivia-col-head h3 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
 
 .toggles {
   display: grid;

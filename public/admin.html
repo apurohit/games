@@ -67,8 +67,24 @@
 
       <section class="card" id="trivia-config-card" hidden>
         <h2>Trivia setup</h2>
-        <div id="trivia-cat-toggles" class="toggles"></div>
-        <div id="trivia-difficulty-toggles" class="toggles"></div>
+        <div class="trivia-config-grid">
+          <div class="trivia-config-col">
+            <div class="trivia-col-head">
+              <h3>Categories</h3>
+              <div class="row">
+                <button id="trivia-cat-select-all" class="ghost small" type="button">Select all</button>
+                <button id="trivia-cat-deselect-all" class="ghost small" type="button">Deselect all</button>
+              </div>
+            </div>
+            <div id="trivia-cat-toggles" class="toggles"></div>
+          </div>
+          <div class="trivia-config-col">
+            <div class="trivia-col-head">
+              <h3>Difficulty</h3>
+            </div>
+            <div id="trivia-difficulty-toggles" class="toggles"></div>
+          </div>
+        </div>
         <div class="row trivia-actions">
           <label>Questions <input id="trivia-question-count" type="number" min="1" max="50" value="10"></label>
           <label class="checkbox"><input id="trivia-timed" type="checkbox" checked> Timed questions</label>
@@ -92,6 +108,16 @@
           <button id="reveal-question" type="button">Reveal</button>
           <button id="next-question" type="button">Next question</button>
         </div>
+      </section>
+
+      <section class="card" id="trivia-summary-card" hidden>
+        <h2>Final results</h2>
+        <div id="trivia-summary-total" class="muted"></div>
+        <div id="trivia-summary-top" class="trivia-highlight"></div>
+        <h3>Correct answers by player</h3>
+        <ol id="trivia-standings" class="trivia-standings"></ol>
+        <h3>Quickest correct answer per question</h3>
+        <ol id="trivia-quickest-list" class="trivia-standings"></ol>
       </section>
 
       <div id="admin-game-content">

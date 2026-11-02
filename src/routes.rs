@@ -12,8 +12,8 @@ use crate::auth::{self, ApiError, SessionId};
 use crate::game;
 use crate::model::{
     Call, Categories, Category, Claim, Game, GameArchive, GameKind, Player, State as GameState,
-    Status, Ticket, TriviaConfig, TriviaDifficulty, TriviaPhase, TRIVIA_DIFFICULTIES,
-    CATEGORY_ORDER,
+    Status, Ticket, TriviaConfig, TriviaDifficulty, TriviaPhase, CATEGORY_ORDER,
+    TRIVIA_DIFFICULTIES,
 };
 use crate::store;
 use crate::trivia;
@@ -135,11 +135,35 @@ type WinnersView = std::collections::BTreeMap<&'static str, WinnerView>;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct QuickestView {
+struct TriviaAnswerView {
     player_id: String,
     player_name: Option<String>,
     at: u64,
     elapsed_ms: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TriviaScoreView {
+    player_id: String,
+    player_name: Option<String>,
+    correct: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TriviaQuestionSummaryView {
+    number: usize,
+    prompt: String,
+    quickest: Option<TriviaAnswerView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TriviaSummaryView {
+    total_correct: usize,
+    scores: Vec<TriviaScoreView>,
+    questions: Vec<TriviaQuestionSummaryView>,
 }
 
 #[derive(Serialize)]
@@ -160,7 +184,7 @@ struct TriviaQuestionView {
 struct TriviaResultView {
     correct: u8,
     counts: [usize; 4],
-    quickest: Option<QuickestView>,
+    correct_answers: Vec<TriviaAnswerView>,
     my_correct: Option<bool>,
 }
 
@@ -181,6 +205,7 @@ struct TriviaPlayerView {
     question: Option<TriviaQuestionView>,
     my_choice: Option<u8>,
     result: Option<TriviaResultView>,
+    summary: Option<TriviaSummaryView>,
 }
 
 #[derive(Serialize)]
@@ -190,6 +215,7 @@ struct TriviaAdminView {
     phase: TriviaPhase,
     question: Option<TriviaQuestionView>,
     result: Option<TriviaResultView>,
+    summary: Option<TriviaSummaryView>,
     player_count: usize,
 }
 
@@ -296,10 +322,9 @@ fn trivia_question_view(game: &Game) -> Option<TriviaQuestionView> {
     })
 }
 
-fn quickest_view(game: &Game) -> Option<QuickestView> {
-    let (key, at) = trivia::quickest_correct(game)?;
+fn trivia_answer_view(game: &Game, key: &str, at: u64) -> Option<TriviaAnswerView> {
     let player = game.players.get(key)?;
-    Some(QuickestView {
+    Some(TriviaAnswerView {
         player_id: player.id.clone(),
         player_name: player.name.clone(),
         at,
@@ -307,19 +332,54 @@ fn quickest_view(game: &Game) -> Option<QuickestView> {
     })
 }
 
+fn correct_answer_views(game: &Game, question: usize) -> Vec<TriviaAnswerView> {
+    trivia::correct_answers(game, question)
+        .into_iter()
+        .filter_map(|(key, at)| trivia_answer_view(game, key, at))
+        .collect()
+}
+
 fn trivia_result_view(game: &Game, my_choice: Option<u8>) -> Option<TriviaResultView> {
-    if !matches!(
-        game.trivia.phase,
-        TriviaPhase::Revealed | TriviaPhase::Done
-    ) {
+    if !matches!(game.trivia.phase, TriviaPhase::Revealed | TriviaPhase::Done) {
         return None;
     }
     let question = game.trivia.questions.get(game.trivia.current)?;
     Some(TriviaResultView {
         correct: question.answer,
         counts: trivia::counts(game),
-        quickest: quickest_view(game),
+        correct_answers: correct_answer_views(game, game.trivia.current),
         my_correct: my_choice.map(|choice| choice == question.answer),
+    })
+}
+
+fn trivia_summary_view(game: &Game) -> Option<TriviaSummaryView> {
+    if game.trivia.phase != TriviaPhase::Done {
+        return None;
+    }
+    Some(TriviaSummaryView {
+        total_correct: trivia::total_correct(game),
+        scores: trivia::scores(game)
+            .into_iter()
+            .filter_map(|(key, correct)| {
+                let player = game.players.get(key)?;
+                Some(TriviaScoreView {
+                    player_id: player.id.clone(),
+                    player_name: player.name.clone(),
+                    correct,
+                })
+            })
+            .collect(),
+        questions: game
+            .trivia
+            .questions
+            .iter()
+            .enumerate()
+            .map(|(index, question)| TriviaQuestionSummaryView {
+                number: index + 1,
+                prompt: question.prompt.clone(),
+                quickest: correct_answer_views(game, index).into_iter().next(),
+            })
+            .collect(),
     })
 }
 
@@ -338,6 +398,7 @@ fn build_trivia_player_view(game: &Game, player_key: &str) -> Option<TriviaPlaye
         question: trivia_question_view(game),
         my_choice,
         result: trivia_result_view(game, my_choice),
+        summary: trivia_summary_view(game),
     })
 }
 
@@ -354,6 +415,7 @@ fn build_trivia_admin_view(game: &Game) -> Option<TriviaAdminView> {
             trivia_question_view(game)
         },
         result: trivia_result_view(game, None),
+        summary: trivia_summary_view(game),
         player_count: game.players.len(),
     })
 }
@@ -381,9 +443,7 @@ fn winner_for(game: &Game, category: Category) -> Option<WinnerView> {
 fn winners_view(game: &Game) -> WinnersView {
     CATEGORY_ORDER
         .iter()
-        .filter_map(|&category| {
-            winner_for(game, category).map(|winner| (category.key(), winner))
-        })
+        .filter_map(|&category| winner_for(game, category).map(|winner| (category.key(), winner)))
         .collect()
 }
 
@@ -612,10 +672,7 @@ async fn admin_js() -> Response {
     asset("text/javascript; charset=utf-8", assets::ADMIN_JS)
 }
 
-async fn past_games_page(
-    AxumState(app): AxumState<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn past_games_page(AxumState(app): AxumState<Arc<AppState>>, headers: HeaderMap) -> Response {
     if !auth::is_admin(&app, &headers) {
         return Redirect::to("/admin").into_response();
     }
@@ -623,10 +680,7 @@ async fn past_games_page(
 }
 
 async fn past_games_js() -> Response {
-    asset(
-        "text/javascript; charset=utf-8",
-        assets::PAST_GAMES_JS,
-    )
+    asset("text/javascript; charset=utf-8", assets::PAST_GAMES_JS)
 }
 
 async fn health() -> Response {
@@ -681,7 +735,12 @@ async fn player_login(
         return err.into_response();
     }
 
-    let token = auth::issue_token(&app.config.session_secret, "player", &game_id, 2_592_000_000);
+    let token = auth::issue_token(
+        &app.config.session_secret,
+        "player",
+        &game_id,
+        2_592_000_000,
+    );
     let mut response = Json(json!({ "ok": true })).into_response();
     response.headers_mut().append(
         header::SET_COOKIE,
@@ -744,8 +803,7 @@ fn ensure_player_persisted(
 ) -> Result<(), ApiError> {
     let changed = {
         let game = game::get_game_mut(state, game_id)?;
-        let (_player, changed) =
-            game::ensure_player(game, key, ip, app.config.tickets_per_player);
+        let (_player, changed) = game::ensure_player(game, key, ip, app.config.tickets_per_player);
         changed
     };
     if changed {
@@ -844,10 +902,7 @@ async fn daub(
             return Err(ApiError::conflict("Cell already marked"));
         }
 
-        game.players
-            .get_mut(&key)
-            .expect("player exists")
-            .tickets[ticket_index]
+        game.players.get_mut(&key).expect("player exists").tickets[ticket_index]
             .daubs
             .push((body.row, body.col));
     }
@@ -983,7 +1038,11 @@ async fn admin_set_password(
     let mut state = app.state.lock().expect("state lock");
     game::set_game_password(&mut state, &game_id, &body.password)?;
     persist(&app, &state)?;
-    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
 }
 
 async fn admin_close_game(
@@ -1032,7 +1091,11 @@ async fn admin_start(
     };
     persist(&app, &state)?;
     println!("[bingo] Game started — game {number} ({game_id})");
-    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
 }
 
 async fn admin_call(
@@ -1049,7 +1112,11 @@ async fn admin_call(
     };
     persist(&app, &state)?;
     println!("[bingo] Number called — {} {}", letter(call.n), call.n);
-    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
 }
 
 async fn admin_undo_call(
@@ -1070,7 +1137,11 @@ async fn admin_undo_call(
         game::release_conflicting_password(&mut state, &game_id);
     }
     persist(&app, &state)?;
-    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
 }
 
 async fn admin_confirm_winner(
@@ -1091,7 +1162,10 @@ async fn admin_confirm_winner(
         if let Some(claim) = game.claims.iter().find(|claim| claim.id == claim_id) {
             let name =
                 player_name(game, &claim.player_id).unwrap_or_else(|| claim.player_id.clone());
-            println!("[bingo] Claim approved — {name} ({})", claim.category.label());
+            println!(
+                "[bingo] Claim approved — {name} ({})",
+                claim.category.label()
+            );
         }
     }
     if finished {
@@ -1102,7 +1176,11 @@ async fn admin_confirm_winner(
         }
         println!("[bingo] Game finished — game {number} ({game_id})");
     }
-    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
 }
 
 async fn admin_clear_winner(
@@ -1125,7 +1203,11 @@ async fn admin_clear_winner(
         game::release_conflicting_password(&mut state, &game_id);
     }
     persist(&app, &state)?;
-    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
 }
 
 async fn admin_categories(
@@ -1142,7 +1224,11 @@ async fn admin_categories(
         game::set_categories(game, categories)?;
     }
     persist(&app, &state)?;
-    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
 }
 
 #[derive(Deserialize)]
@@ -1299,7 +1385,11 @@ async fn admin_logout_player(
         game::logout_player(game, &player_id)?;
     }
     persist(&app, &state)?;
-    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
 }
 
 async fn admin_logout_all_players(
@@ -1314,7 +1404,11 @@ async fn admin_logout_all_players(
         game::logout_all_players(game)?;
     }
     persist(&app, &state)?;
-    Ok(Json(build_admin_state(&state, Some(&game_id), &app.bank.categories)))
+    Ok(Json(build_admin_state(
+        &state,
+        Some(&game_id),
+        &app.bank.categories,
+    )))
 }
 
 pub fn build_router(state: Arc<AppState>) -> axum::Router {
@@ -1355,10 +1449,7 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
             post(admin_next_question),
         )
         .route("/api/admin/games/{gameId}/call", post(admin_call))
-        .route(
-            "/api/admin/games/{gameId}/undo-call",
-            post(admin_undo_call),
-        )
+        .route("/api/admin/games/{gameId}/undo-call", post(admin_undo_call))
         .route(
             "/api/admin/games/{gameId}/claims/{claimId}/winner",
             post(admin_confirm_winner),

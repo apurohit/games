@@ -333,6 +333,45 @@
     }
   }
 
+  function elapsedLabel(ms) {
+    return `${(ms / 1000).toFixed(1)}s`;
+  }
+
+  function correctAnswerList(answers) {
+    if (!answers.length) return '<div class="muted">No correct answers</div>';
+    return `<ol class="trivia-correct-list">${answers.map((answer) => (
+      `<li>${playerLabel(answer.playerName, answer.playerId)}<span class="trivia-time">${elapsedLabel(answer.elapsedMs)}</span></li>`
+    )).join('')}</ol>`;
+  }
+
+  function renderTriviaSummary(summary) {
+    const card = $('trivia-summary-card');
+    if (!summary) {
+      card.hidden = true;
+      return;
+    }
+    const scores = summary.scores || [];
+    const best = scores.length ? scores[0].correct : 0;
+    const leaders = scores.filter((score) => score.correct === best);
+    const total = summary.totalCorrect || 0;
+    $('trivia-summary-total').textContent =
+      `${total} correct answer${total === 1 ? '' : 's'} across ${summary.questions.length} question${summary.questions.length === 1 ? '' : 's'}`;
+    $('trivia-summary-top').innerHTML = leaders.length
+      ? `Most correct: ${leaders.map((score) => playerLabel(score.playerName, score.playerId)).join(', ')} (${best})`
+      : 'No correct answers';
+    $('trivia-standings').innerHTML = scores.length
+      ? scores.map((score) => (
+        `<li>${playerLabel(score.playerName, score.playerId)}<span class="trivia-time">${score.correct} correct</span></li>`
+      )).join('')
+      : '<li class="muted">No players</li>';
+    $('trivia-quickest-list').innerHTML = summary.questions.map((question) => (
+      `<li><span class="trivia-question">Q${question.number}. ${esc(question.prompt)}</span>${question.quickest
+        ? `<span class="trivia-time">${playerLabel(question.quickest.playerName, question.quickest.playerId)} · ${elapsedLabel(question.quickest.elapsedMs)}</span>`
+        : '<span class="trivia-time muted">No correct answers</span>'}</li>`
+    )).join('');
+    card.hidden = false;
+  }
+
   function renderTriviaConsole(trivia) {
     if (!trivia) return;
     const question = trivia.question;
@@ -357,13 +396,12 @@
       $('trivia-distribution').innerHTML = result.counts.map((count, index) => (
         `<div class="choice ${index === result.correct ? 'correct' : ''}"><span class="choice-letter">${'ABCD'[index]}</span>${esc(question.choices[index])}<span class="count">${count}</span></div>`
       )).join('');
-      const quickest = result.quickest
-        ? `⚡ Fastest correct: ${esc(result.quickest.playerName || `#${result.quickest.playerId}`)} (${(result.quickest.elapsedMs / 1000).toFixed(1)}s)`
-        : 'No correct answers yet';
-      $('trivia-quickest').textContent = quickest;
+      const answers = result.correctAnswers || [];
+      $('trivia-quickest').innerHTML =
+        `<div class="muted">${answers.length} correct answer${answers.length === 1 ? '' : 's'} · fastest first</div>${correctAnswerList(answers)}`;
     } else {
       $('trivia-distribution').innerHTML = '';
-      $('trivia-quickest').textContent = '';
+      $('trivia-quickest').innerHTML = '';
     }
 
     $('reveal-question').disabled = trivia.phase !== 'answering';
@@ -401,15 +439,18 @@
       renderPlayers();
       if (started) {
         renderTriviaConsole(game.trivia);
+        renderTriviaSummary(game.trivia && game.trivia.summary);
       } else {
         stopTriviaTimer();
         renderTriviaSetup(game.trivia);
+        renderTriviaSummary(null);
       }
       return;
     }
 
     $('trivia-config-card').hidden = true;
     $('trivia-console').hidden = true;
+    $('trivia-summary-card').hidden = true;
     stopTriviaTimer();
     $('start-controls').hidden = started;
     $('call-controls').hidden = !started;
@@ -536,6 +577,16 @@
   }
   $('trivia-cat-toggles').addEventListener('change', () => { triviaDirty = true; });
   $('trivia-difficulty-toggles').addEventListener('change', () => { triviaDirty = true; });
+
+  function setAllCategories(checked) {
+    for (const input of $('trivia-cat-toggles').querySelectorAll('input[type=checkbox]')) {
+      input.checked = checked;
+    }
+    triviaDirty = true;
+  }
+
+  $('trivia-cat-select-all').addEventListener('click', () => setAllCategories(true));
+  $('trivia-cat-deselect-all').addEventListener('click', () => setAllCategories(false));
 
   $('save-trivia-config').addEventListener('click', async () => {
     try {

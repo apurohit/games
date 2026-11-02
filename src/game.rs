@@ -161,11 +161,7 @@ pub fn undo_last_call(game: &mut Game) -> Result<Call, ApiError> {
     Ok(call)
 }
 
-pub fn add_claim(
-    game: &mut Game,
-    player_key: &str,
-    category: Category,
-) -> Result<Claim, ApiError> {
+pub fn add_claim(game: &mut Game, player_key: &str, category: Category) -> Result<Claim, ApiError> {
     if !game.categories.get(category) {
         return Err(ApiError::bad("Category is disabled"));
     }
@@ -361,11 +357,7 @@ pub fn create_game<'a>(
     Ok(game)
 }
 
-pub fn set_game_password(
-    state: &mut State,
-    game_id: &str,
-    password: &str,
-) -> Result<(), ApiError> {
+pub fn set_game_password(state: &mut State, game_id: &str, password: &str) -> Result<(), ApiError> {
     {
         let game = state
             .games
@@ -541,10 +533,8 @@ pub fn recalc_status(game: &mut Game) {
         return;
     }
     let enabled = game.categories.enabled();
-    let finished = !enabled.is_empty()
-        && enabled
-            .iter()
-            .all(|cat| game.winners.get(*cat).is_some());
+    let finished =
+        !enabled.is_empty() && enabled.iter().all(|cat| game.winners.get(*cat).is_some());
     game.status = if finished {
         Status::Finished
     } else {
@@ -674,7 +664,11 @@ mod tests {
         );
         assert!(game.winners.row1.is_none());
         assert_eq!(
-            game.claims.iter().find(|c| c.id == claim.id).unwrap().status,
+            game.claims
+                .iter()
+                .find(|c| c.id == claim.id)
+                .unwrap()
+                .status,
             ClaimStatus::Rejected
         );
         assert_eq!(game.status, Status::Active);
@@ -698,7 +692,11 @@ mod tests {
         let second = add_claim(&mut game, "k2", Category::Row1).unwrap();
         confirm_winner(&mut game, &first.id).unwrap();
         assert_eq!(
-            game.claims.iter().find(|c| c.id == second.id).unwrap().status,
+            game.claims
+                .iter()
+                .find(|c| c.id == second.id)
+                .unwrap()
+                .status,
             ClaimStatus::Rejected
         );
 
@@ -745,8 +743,14 @@ mod tests {
         let (player, _) = ensure_player(&mut game, "k1", "127.0.0.1", 1);
         let id = player.id.clone();
 
-        assert_eq!(logout_player(&mut game, &id).unwrap_err().status.as_u16(), 409);
-        assert_eq!(logout_all_players(&mut game).unwrap_err().status.as_u16(), 409);
+        assert_eq!(
+            logout_player(&mut game, &id).unwrap_err().status.as_u16(),
+            409
+        );
+        assert_eq!(
+            logout_all_players(&mut game).unwrap_err().status.as_u16(),
+            409
+        );
         assert!(game.players.contains_key("k1"));
     }
 
@@ -754,7 +758,8 @@ mod tests {
     fn passwords_are_unique_among_open_games() {
         let mut state = State::new();
         create_game(&mut state, "alpha", GameKind::Bingo, Categories::default()).unwrap();
-        let err = create_game(&mut state, "alpha", GameKind::Bingo, Categories::default()).unwrap_err();
+        let err =
+            create_game(&mut state, "alpha", GameKind::Bingo, Categories::default()).unwrap_err();
         assert_eq!(err.status.as_u16(), 409);
         assert_eq!(err.message, "Password already in use");
     }
@@ -790,7 +795,12 @@ mod tests {
             .id
             .clone();
         start_game(get_game_mut(&mut state, &first).unwrap()).unwrap();
-        ensure_player(get_game_mut(&mut state, &first).unwrap(), "p1", "127.0.0.1", 1);
+        ensure_player(
+            get_game_mut(&mut state, &first).unwrap(),
+            "p1",
+            "127.0.0.1",
+            1,
+        );
         call_next(get_game_mut(&mut state, &first).unwrap()).unwrap();
 
         assert_eq!(state.games[0].called.len(), 1);
@@ -812,10 +822,15 @@ mod tests {
             400
         );
         assert_eq!(
-            create_game(&mut state, &"x".repeat(65), GameKind::Bingo, Categories::default())
-                .unwrap_err()
-                .status
-                .as_u16(),
+            create_game(
+                &mut state,
+                &"x".repeat(65),
+                GameKind::Bingo,
+                Categories::default()
+            )
+            .unwrap_err()
+            .status
+            .as_u16(),
             400
         );
         let first = create_game(&mut state, "one", GameKind::Bingo, Categories::default())
@@ -872,7 +887,13 @@ mod tests {
     #[test]
     fn login_trims_the_same_way_as_creation() {
         let mut state = State::new();
-        create_game(&mut state, "  alpha  ", GameKind::Bingo, Categories::default()).unwrap();
+        create_game(
+            &mut state,
+            "  alpha  ",
+            GameKind::Bingo,
+            Categories::default(),
+        )
+        .unwrap();
         assert!(matches!(
             find_login_game(&state, "alpha"),
             LoginMatch::Open(_)

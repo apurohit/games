@@ -276,9 +276,13 @@ impl Categories {
         for category in CATEGORY_ORDER {
             categories.set(category, false);
         }
-        for token in value.split(',').map(str::trim).filter(|token| !token.is_empty()) {
-            let category = Category::from_key(token)
-                .ok_or_else(|| format!("unknown category '{token}'"))?;
+        for token in value
+            .split(',')
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+        {
+            let category =
+                Category::from_key(token).ok_or_else(|| format!("unknown category '{token}'"))?;
             categories.set(category, true);
         }
         if !categories.any_enabled() {

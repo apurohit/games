@@ -203,7 +203,10 @@ mod tests {
         assert_eq!(loaded.games[0].called[0].n, 42);
         assert_eq!(loaded.games[0].claims.len(), 1);
         assert_eq!(loaded.games[0].winners.row1, state.games[0].winners.row1);
-        assert_eq!(loaded.games[0].categories.row1, state.games[0].categories.row1);
+        assert_eq!(
+            loaded.games[0].categories.row1,
+            state.games[0].categories.row1
+        );
 
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -239,7 +242,10 @@ mod tests {
 
         save(&state, &dir).unwrap();
         let written = fs::read_to_string(dir.join("state.json")).unwrap();
-        assert!(!written.contains("\"game\":{"), "legacy field is not reserialized");
+        assert!(
+            !written.contains("\"game\":{"),
+            "legacy field is not reserialized"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -263,7 +269,10 @@ mod tests {
         fs::write(dir.join("state.json"), legacy.to_string()).unwrap();
 
         let state = load(&dir);
-        assert!(!state.games[0].categories.jaldi5, "old schema resets categories");
+        assert!(
+            !state.games[0].categories.jaldi5,
+            "old schema resets categories"
+        );
         assert!(state.games[0].categories.row1, "default categories apply");
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -301,7 +310,10 @@ mod tests {
         let loaded = load(&dir);
         assert_eq!(loaded.games[0].kind, GameKind::Trivia);
         assert_eq!(loaded.games[0].trivia.questions.len(), 1);
-        assert_eq!(loaded.games[0].trivia.phase, crate::model::TriviaPhase::Revealed);
+        assert_eq!(
+            loaded.games[0].trivia.phase,
+            crate::model::TriviaPhase::Revealed
+        );
         assert_eq!(loaded.games[0].trivia.answers[0]["k1"].choice, 1);
         assert_eq!(loaded.games[0].trivia.answers[0]["k1"].at, 42);
 

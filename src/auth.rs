@@ -178,8 +178,8 @@ pub fn require_player_key(
     ip: &str,
 ) -> Result<(String, String), ApiError> {
     let token = parse_cookie(headers, "bingo_player").ok_or_else(ApiError::unauth)?;
-    let game_id = token_subject(&app.config.session_secret, "player", &token)
-        .ok_or_else(ApiError::unauth)?;
+    let game_id =
+        token_subject(&app.config.session_secret, "player", &token).ok_or_else(ApiError::unauth)?;
     let key = identity_key(ip, sid);
     let state = app.state.lock().expect("state lock");
     let game = state
