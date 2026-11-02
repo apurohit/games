@@ -85,21 +85,20 @@
     const marked = new Set(ticket.daubs.map(([r, c]) => `${r},${c}`));
     marked.add('2,2');
     const has = (r, c) => marked.has(`${r},${c}`);
+    const rowComplete = (row) => [0, 1, 2, 3, 4].every((c) => has(row, c));
+    const columnComplete = (column) => [0, 1, 2, 3, 4].every((r) => has(r, column));
 
     if (category === 'jaldi5') return marked.size >= 5;
     if (category === 'fullhouse') return marked.size === 25;
-    if (category === 'row') {
-      for (let r = 0; r < 5; r += 1) {
-        if ([0, 1, 2, 3, 4].every((c) => has(r, c))) return true;
-      }
-      return false;
-    }
-    if (category === 'column') {
-      for (let c = 0; c < 5; c += 1) {
-        if ([0, 1, 2, 3, 4].every((r) => has(r, c))) return true;
-      }
-      return false;
-    }
+    if (category === 'diagdown') return [0, 1, 2, 3, 4].every((i) => has(i, i));
+    if (category === 'diagup') return [0, 1, 2, 3, 4].every((i) => has(i, 4 - i));
+
+    const row = /^row([1-5])$/.exec(category);
+    if (row) return rowComplete(Number(row[1]) - 1);
+
+    const column = /^col([1-5])$/.exec(category);
+    if (column) return columnComplete(Number(column[1]) - 1);
+
     return false;
   }
 
