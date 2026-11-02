@@ -29,7 +29,6 @@
 
   let state = null;
   let pollTimer = null;
-  let lastSpoken = null;
   let toastTimer = null;
 
   const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => ({
@@ -61,16 +60,6 @@
     element.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { element.hidden = true; }, 3500);
-  }
-
-  function speak(text) {
-    if (!('speechSynthesis' in window)) return;
-    try {
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
-    } catch (_) {
-      // Speech is a nicety; rendering still works without it.
-    }
   }
 
   function fmtTime(ms) {
@@ -253,17 +242,9 @@
   }
 
   function applyState(next) {
-    const firstLoad = state === null;
-    const gameChanged = state !== null && state.game.id !== next.game.id;
     state = next;
     showGame();
     render();
-
-    const key = `${next.game.id}:${next.game.calledCount}`;
-    if (!firstLoad && !gameChanged && lastSpoken !== key && next.game.lastCall) {
-      speak(`${next.game.lastCall.letter} ${next.game.lastCall.n}`);
-    }
-    lastSpoken = key;
   }
 
   async function refresh() {

@@ -32,6 +32,12 @@
   let lastSpoken = null;
   let toastTimer = null;
   let catDirty = false;
+  let audioEnabled = false;
+  try {
+    audioEnabled = localStorage.getItem('bingo.callAudio') === 'true';
+  } catch (_) {
+    // Storage may be unavailable; audio stays off.
+  }
 
   const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -71,7 +77,7 @@
   }
 
   function speak(text) {
-    if (!('speechSynthesis' in window)) return;
+    if (!audioEnabled || !('speechSynthesis' in window)) return;
     try {
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
@@ -307,6 +313,19 @@
 
   $('call-next').addEventListener('click', () => post('/api/admin/call'));
   $('undo-call').addEventListener('click', () => post('/api/admin/undo-call'));
+
+  $('call-audio').checked = audioEnabled;
+  $('call-audio').addEventListener('change', (event) => {
+    audioEnabled = event.target.checked;
+    try {
+      localStorage.setItem('bingo.callAudio', String(audioEnabled));
+    } catch (_) {
+      // Storage may be unavailable; the toggle still works for this session.
+    }
+    if (!audioEnabled && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  });
 
   $('cat-toggles').addEventListener('change', () => {
     catDirty = true;
