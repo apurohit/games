@@ -31,13 +31,17 @@
         <section class="card call-panel">
           <h2>Call</h2>
           <div id="last-call" class="last-call no-call">—</div>
-          <div class="row">
+          <div id="start-controls">
+            <p class="muted">Choose the prize categories, then start the game for everyone.</p>
+            <button id="start-game" type="button">Start Game</button>
+          </div>
+          <div id="call-controls" class="row" hidden>
             <button id="call-next" type="button">Call next number</button>
             <button id="undo-call" class="ghost" type="button">Undo last call</button>
           </div>
         </section>
 
-        <section class="card">
+        <section class="card" id="categories-card">
           <h2>Categories</h2>
           <div id="cat-toggles" class="toggles"></div>
           <button id="save-categories" type="button">Save categories</button>
@@ -45,24 +49,31 @@
       </div>
 
       <section class="card">
-        <h2>Numbers</h2>
-        <div id="board" class="board"></div>
+        <h2>Active players <span id="active-player-count" class="muted"></span></h2>
+        <ul id="active-players" class="winners-list"></ul>
       </section>
 
-      <section class="card">
-        <h2>Claims</h2>
-        <div id="claims" class="claim-table"></div>
-      </section>
+      <div id="admin-game-content">
+        <section class="card">
+          <h2>Numbers</h2>
+          <div id="board" class="board"></div>
+        </section>
 
-      <section class="card">
-        <h2>Winners</h2>
-        <ul id="winners" class="winners-list"></ul>
-      </section>
+        <section class="card">
+          <h2>Claims</h2>
+          <div id="claims" class="claim-table"></div>
+        </section>
 
-      <section class="card">
-        <h2>Call history</h2>
-        <ol id="history" class="history"></ol>
-      </section>
+        <section class="card">
+          <h2>Winners</h2>
+          <ul id="winners" class="winners-list"></ul>
+        </section>
+
+        <section class="card">
+          <h2>Call history</h2>
+          <ol id="history" class="history"></ol>
+        </section>
+      </div>
 
       <p><a href="/admin/reset" class="danger-link">Reset game</a></p>
     </section>

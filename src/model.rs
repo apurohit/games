@@ -367,6 +367,8 @@ pub struct Game {
     pub id: String,
     pub number: u32,
     pub started_at: u64,
+    #[serde(default)]
+    pub started: bool,
     pub status: Status,
     pub called: Vec<Call>,
     pub players: BTreeMap<String, Player>,
@@ -380,6 +382,7 @@ impl Game {
             id: random_game_id(),
             number: 1,
             started_at: now_ms(),
+            started: false,
             status: Status::Active,
             called: Vec::new(),
             players: BTreeMap::new(),

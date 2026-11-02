@@ -52,6 +52,7 @@ struct GameView {
     id: String,
     number: u32,
     status: Status,
+    started: bool,
     started_at: u64,
     called: Vec<CallView>,
     called_count: usize,
@@ -64,11 +65,20 @@ struct GameAdminView {
     id: String,
     number: u32,
     status: Status,
+    started: bool,
     started_at: u64,
     called: Vec<CallView>,
     called_count: usize,
     last_call: Option<CallView>,
-    players: usize,
+    players: Vec<PlayerView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlayerView {
+    id: String,
+    name: Option<String>,
+    tickets: usize,
 }
 
 #[derive(Serialize)]
@@ -140,6 +150,7 @@ fn game_view(game: &Game) -> GameView {
         id: game.id.clone(),
         number: game.number,
         status: game.status,
+        started: game.started,
         started_at: game.started_at,
         called: game.called.iter().map(CallView::from).collect(),
         called_count: game.called.len(),
@@ -224,16 +235,28 @@ fn build_player_state(state: &GameState, player: &Player) -> PlayerState {
 
 fn build_admin_state(state: &GameState) -> AdminState {
     let game = &state.game;
+    let mut players: Vec<PlayerView> = game
+        .players
+        .values()
+        .map(|player| PlayerView {
+            id: player.id.clone(),
+            name: player.name.clone(),
+            tickets: player.tickets.len(),
+        })
+        .collect();
+    players.sort_by(|a, b| a.id.cmp(&b.id));
+
     AdminState {
         game: GameAdminView {
             id: game.id.clone(),
             number: game.number,
             status: game.status,
+            started: game.started,
             started_at: game.started_at,
             called: game.called.iter().map(CallView::from).collect(),
             called_count: game.called.len(),
             last_call: game.called.last().map(CallView::from),
-            players: game.players.len(),
+            players,
         },
         settings: SettingsView {
             categories: state.categories.clone(),
@@ -458,6 +481,10 @@ async fn daub(
     let mut state = app.state.lock().expect("state lock");
     ensure_player_persisted(&app, &mut state, &key, &ip)?;
 
+    if !state.game.started {
+        return Err(ApiError::conflict("Game has not started"));
+    }
+
     if body.row >= 5 || body.col >= 5 {
         return Err(ApiError::bad("Invalid cell"));
     }
@@ -544,6 +571,17 @@ async fn admin_state(
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
     let state = app.state.lock().expect("state lock");
+    Ok(Json(build_admin_state(&state)))
+}
+
+async fn admin_start(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let mut state = app.state.lock().expect("state lock");
+    game::start_game(&mut state)?;
+    persist(&app, &state)?;
     Ok(Json(build_admin_state(&state)))
 }
 
@@ -637,6 +675,7 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
         .route("/api/admin/login", post(admin_login))
         .route("/api/admin/logout", post(admin_logout))
         .route("/api/admin/state", get(admin_state))
+        .route("/api/admin/start", post(admin_start))
         .route("/api/admin/call", post(admin_call))
         .route("/api/admin/undo-call", post(admin_undo_call))
         .route(

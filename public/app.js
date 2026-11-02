@@ -220,6 +220,11 @@
     $('player-id').textContent = name || state.me.id;
     $('player-tag').textContent = name ? `#${state.me.id}` : '';
     $('game-number').textContent = state.game.number;
+
+    $('waiting').hidden = state.game.started;
+    $('game-content').hidden = !state.game.started;
+    if (!state.game.started) return;
+
     $('called-count').textContent = state.game.calledCount;
     const last = state.game.lastCall;
     $('last-call').textContent = last ? `${last.letter} ${last.n}` : '—';

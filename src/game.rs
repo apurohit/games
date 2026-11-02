@@ -115,6 +115,9 @@ fn player_qualifies(state: &State, player_id: &str, category: Category) -> bool 
 }
 
 pub fn call_next(state: &mut State) -> Result<Call, ApiError> {
+    if !state.game.started {
+        return Err(ApiError::conflict("Game has not started"));
+    }
     if state.game.status == Status::Finished {
         return Err(ApiError::conflict("Game is finished"));
     }
@@ -159,6 +162,9 @@ pub fn add_claim(
 ) -> Result<Claim, ApiError> {
     if !state.categories.get(category) {
         return Err(ApiError::bad("Category is disabled"));
+    }
+    if !state.game.started {
+        return Err(ApiError::conflict("Game has not started"));
     }
     if state.game.status != Status::Active {
         return Err(ApiError::conflict("Game is finished"));
@@ -252,6 +258,11 @@ pub fn clear_winner(state: &mut State, category: Category) -> Result<(), ApiErro
 }
 
 pub fn set_categories(state: &mut State, categories: Categories) -> Result<(), ApiError> {
+    if state.game.started {
+        return Err(ApiError::conflict(
+            "Categories are locked once the game has started",
+        ));
+    }
     if !categories.any_enabled() {
         return Err(ApiError::bad("At least one category must be enabled"));
     }
@@ -273,6 +284,19 @@ pub fn set_categories(state: &mut State, categories: Categories) -> Result<(), A
     Ok(())
 }
 
+pub fn start_game(state: &mut State) -> Result<(), ApiError> {
+    if state.game.started {
+        return Err(ApiError::conflict("Game already started"));
+    }
+    if !state.categories.any_enabled() {
+        return Err(ApiError::bad("At least one category must be enabled"));
+    }
+    state.game.started = true;
+    state.game.started_at = now_ms();
+    recalc_status(state);
+    Ok(())
+}
+
 pub fn reset_game(state: &mut State, tickets_per_player: usize) {
     for player in state.game.players.values_mut() {
         player.tickets = (0..tickets_per_player).map(|_| generate_ticket()).collect();
@@ -280,6 +304,7 @@ pub fn reset_game(state: &mut State, tickets_per_player: usize) {
     state.game.id = crate::model::random_game_id();
     state.game.number += 1;
     state.game.started_at = now_ms();
+    state.game.started = false;
     state.game.status = Status::Active;
     state.game.called.clear();
     state.game.claims.clear();
@@ -364,6 +389,10 @@ fn revoke_and_restore(state: &mut State) {
 }
 
 pub fn recalc_status(state: &mut State) {
+    if !state.game.started {
+        state.game.status = Status::Active;
+        return;
+    }
     let enabled = state.categories.enabled();
     let finished = !enabled.is_empty()
         && enabled
@@ -396,6 +425,12 @@ mod tests {
     fn add_player_with_daubs(state: &mut State, key: &str, daubs: Vec<(u8, u8)>) {
         let (player, _) = ensure_player(state, key, "127.0.0.1", 1);
         player.tickets[0].daubs = daubs;
+    }
+
+    fn started_state() -> State {
+        let mut state = State::new();
+        state.game.started = true;
+        state
     }
 
     #[test]
@@ -463,7 +498,7 @@ mod tests {
 
     #[test]
     fn undo_removes_daubs_and_invalidates_winner() {
-        let mut state = State::new();
+        let mut state = started_state();
         add_player_with_daubs(
             &mut state,
             "key",
@@ -506,7 +541,7 @@ mod tests {
 
     #[test]
     fn clear_winner_restores_pending_claims() {
-        let mut state = State::new();
+        let mut state = started_state();
         add_player_with_daubs(
             &mut state,
             "k1",
@@ -541,7 +576,7 @@ mod tests {
 
     #[test]
     fn reset_keeps_players_and_issues_new_tickets() {
-        let mut state = State::new();
+        let mut state = started_state();
         let (player, _) = ensure_player(&mut state, "key", "127.0.0.1", 1);
         let player_id = player.id.clone();
         let old_ticket_id = player.tickets[0].id.clone();
@@ -558,12 +593,13 @@ mod tests {
         assert!(state.game.called.is_empty());
         assert!(state.game.claims.is_empty());
         assert!(state.game.winners.get(Category::Jaldi5).is_none());
+        assert!(!state.game.started);
         assert_eq!(state.game.status, Status::Active);
     }
 
     #[test]
     fn status_finishes_only_when_every_enabled_category_is_won() {
-        let mut state = State::new();
+        let mut state = started_state();
         state.categories = Categories::from_csv("row1,row2").unwrap();
         state.game.winners.row1 = Some("x".to_string());
         recalc_status(&mut state);
@@ -576,7 +612,7 @@ mod tests {
 
     #[test]
     fn confirmed_winner_blocks_later_claims() {
-        let mut state = State::new();
+        let mut state = started_state();
         add_player_with_daubs(
             &mut state,
             "k1",
@@ -609,8 +645,26 @@ mod tests {
     }
 
     #[test]
-    fn call_next_never_repeats_numbers() {
+    fn play_requires_a_started_game() {
         let mut state = State::new();
+        add_player_with_daubs(
+            &mut state,
+            "key",
+            vec![(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)],
+        );
+
+        assert!(call_next(&mut state).is_err());
+        assert!(add_claim(&mut state, "key", Category::Row1).is_err());
+
+        start_game(&mut state).unwrap();
+        assert!(state.game.started);
+        assert!(call_next(&mut state).is_ok());
+        assert!(start_game(&mut state).is_err());
+    }
+
+    #[test]
+    fn call_next_never_repeats_numbers() {
+        let mut state = started_state();
         let mut seen = BTreeSet::new();
         for _ in 0..75 {
             let call = call_next(&mut state).unwrap();

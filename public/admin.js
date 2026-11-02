@@ -175,19 +175,39 @@
       : '<li class="muted">No numbers called yet.</li>';
   }
 
+  function renderPlayers() {
+    const players = state.game.players;
+    $('active-player-count').textContent = players.length;
+    $('active-players').innerHTML = players.length
+      ? players.map((player) => (
+        `<li>${playerLabel(player.name, player.id)} <span class="muted">${player.tickets} ticket${player.tickets === 1 ? '' : 's'}</span></li>`
+      )).join('')
+      : '<li class="muted">No players yet.</li>';
+  }
+
   function render() {
     if (!state) return;
+    const started = Boolean(state.game.started);
     $('admin-game-number').textContent = state.game.number;
-    $('admin-status').textContent = state.game.status;
-    $('admin-status').className = `status-pill ${state.game.status}`;
-    $('admin-player-count').textContent = state.game.players;
+    $('admin-status').textContent = started ? state.game.status : 'lobby';
+    $('admin-status').className = `status-pill ${started ? state.game.status : 'active'}`;
+    $('admin-player-count').textContent = state.game.players.length;
+    $('start-controls').hidden = started;
+    $('call-controls').hidden = !started;
+    $('categories-card').hidden = started;
+    $('admin-game-content').hidden = !started;
+    $('last-call').hidden = !started;
+    renderPlayers();
+    if (!started) {
+      renderCategories();
+      return;
+    }
     const last = state.game.lastCall;
     $('last-call').textContent = last ? `${last.letter} ${last.n}` : '—';
     $('last-call').classList.toggle('no-call', !last);
     $('call-next').disabled = state.game.status === 'finished' || state.remaining === 0;
     $('undo-call').disabled = state.game.calledCount === 0;
     renderBoard();
-    renderCategories();
     renderClaims();
     renderWinners();
     renderHistory();
@@ -270,6 +290,32 @@
     catDirty = true;
   });
 
+  $('start-game').addEventListener('click', async () => {
+    const categories = {};
+    for (const category of CATEGORIES) {
+      categories[category.key] = $(`cat-${category.key}`).checked;
+    }
+    if (!Object.values(categories).some(Boolean)) {
+      toast('At least one category must be enabled');
+      return;
+    }
+    $('start-game').disabled = true;
+    try {
+      await api('/api/admin/categories', {
+        method: 'POST',
+        body: JSON.stringify(categories),
+      });
+      const next = await api('/api/admin/start', { method: 'POST' });
+      catDirty = false;
+      applyState(next);
+    } catch (error) {
+      toast(error.message);
+      refresh();
+    } finally {
+      $('start-game').disabled = false;
+    }
+  });
+
   $('save-categories').addEventListener('click', async () => {
     const categories = {};
     for (const category of CATEGORIES) {
@@ -304,7 +350,7 @@
   });
 
   if (new URLSearchParams(location.search).get('reset') === '1') {
-    toast('New game started');
+    toast('New game ready — choose prizes and press Start Game');
   }
 
   (async () => {

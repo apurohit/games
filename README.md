@@ -49,7 +49,7 @@ For example, the default set:
 CATEGORIES=row1,row2,row3,row4,row5,col1,col2,col3,col4,col5,fullhouse
 ```
 
-The admin page can also toggle categories at runtime; those changes are saved with the game state. A `CATEGORIES` value in the environment overrides the saved settings on every start.
+The admin page can toggle categories before the game starts; they are locked once it has begun. Those choices are saved with the game state, and a `CATEGORIES` value in the environment overrides the saved settings on every start.
 
 ## Production deployment
 
@@ -66,6 +66,7 @@ Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app be
 
 ## Game rules
 
+- A game starts in a lobby. The admin picks the prize categories and presses Start Game; until then players see "Awaiting new game…" and calls, daubs and claims are rejected.
 - Numbers are drawn from 1-75. Columns are B (1-15), I (16-30), N (31-45), G (46-60), O (61-75). The center square is FREE.
 - Prizes: each row, each column, both diagonals, Full House, and Quick 5 / Jaldi 5 (any five marked). The enabled set is configurable (see above). Each enabled prize has one winner, and the game finishes when all are won.
 - Players daub called numbers on their own ticket and claim a prize. The admin sees claims in order and marks the first caller.
