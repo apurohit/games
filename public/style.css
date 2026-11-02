@@ -107,11 +107,6 @@ li { margin: 6px 0; }
   color: var(--success);
 }
 
-.status-pill.aborted {
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
 .muted { color: var(--muted); }
 .error { color: var(--danger); }
 .label {
@@ -351,6 +346,13 @@ button.small {
 }
 
 .two-col .card { margin-bottom: 16px; }
+
+#admin-game-content {
+  display: flex;
+  flex-direction: column;
+}
+
+#admin-game-content.terminal #winners-card { order: -1; }
 
 .toggles {
   display: grid;

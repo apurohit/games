@@ -30,7 +30,7 @@
       <div id="game-banner" class="banner" hidden></div>
 
       <div class="two-col">
-        <section class="card call-panel">
+        <section class="card call-panel" id="call-panel">
           <h2>Call</h2>
           <div id="last-call" class="last-call no-call">—</div>
           <div id="start-controls">
@@ -50,38 +50,39 @@
         </section>
       </div>
 
-      <section class="card">
-        <h2>Active players <span id="active-player-count" class="muted"></span></h2>
-        <ul id="active-players" class="winners-list"></ul>
-      </section>
-
       <div id="admin-game-content">
-        <section class="card">
-          <h2>Numbers</h2>
-          <div id="board" class="board"></div>
-        </section>
-
-        <section class="card">
+        <section class="card" id="claims-card">
           <h2>Claims</h2>
           <div id="claims" class="claim-table"></div>
         </section>
 
-        <section class="card">
+        <section class="card" id="numbers-card">
+          <h2>Numbers</h2>
+          <div id="board" class="board"></div>
+        </section>
+
+        <section class="card" id="winners-card">
           <h2>Winners</h2>
           <ul id="winners" class="winners-list"></ul>
         </section>
-
-        <section class="card">
-          <h2>Call history</h2>
-          <ol id="history" class="history"></ol>
-        </section>
       </div>
+
+      <section class="card" id="active-players-card">
+        <h2>Active players <span id="active-player-count" class="muted"></span></h2>
+        <ul id="active-players" class="winners-list"></ul>
+      </section>
+
+      <section class="card" id="history-card">
+        <h2>Call history</h2>
+        <ol id="history" class="history"></ol>
+      </section>
 
       <p><a href="/admin/past-games">Past games</a> · <a href="/admin/reset" class="danger-link">Reset game</a></p>
     </section>
 
     <div id="toast" class="toast" hidden></div>
   </main>
+  <script src="/state-log.js"></script>
   <script src="/admin.js"></script>
 </body>
 </html>

@@ -26,7 +26,6 @@
     { letter: 'O', lo: 61 },
   ];
   const LABELS = Object.fromEntries(CATEGORIES.map((category) => [category.key, category.label]));
-  const TERMINAL_STATUSES = new Set(['finished', 'aborted']);
 
   let state = null;
   let pollTimer = null;
@@ -188,7 +187,7 @@
 
   function renderBanner() {
     const banner = $('game-banner');
-    if (!TERMINAL_STATUSES.has(state.game.status)) {
+    if (state.game.status !== 'finished') {
       banner.hidden = true;
       return;
     }
@@ -198,14 +197,14 @@
         const winner = state.winners[category.key];
         return `${LABELS[category.key]}: ${winner.playerName || winner.playerId}`;
       });
-    const label = state.game.status === 'aborted' ? 'Game aborted' : 'Game over';
-    banner.textContent = parts.length ? `${label} — ${parts.join(', ')}` : label;
+    banner.textContent = parts.length ? `Game over — ${parts.join(', ')}` : 'Game over';
     banner.hidden = false;
   }
 
   function render() {
     if (!state) return;
     const started = Boolean(state.game.started);
+    const terminal = state.game.status === 'finished';
     $('admin-game-number').textContent = state.game.number;
     $('admin-game-id').textContent = `· ${state.game.id}`;
     $('admin-status').textContent = started ? state.game.status : 'lobby';
@@ -214,8 +213,11 @@
     renderBanner();
     $('start-controls').hidden = started;
     $('call-controls').hidden = !started;
+    $('call-panel').hidden = started && terminal;
     $('categories-card').hidden = started;
     $('admin-game-content').hidden = !started;
+    $('admin-game-content').classList.toggle('terminal', terminal);
+    $('history-card').hidden = !started;
     $('last-call').hidden = !started;
     renderPlayers();
     if (!started) {
@@ -225,7 +227,7 @@
     const last = state.game.lastCall;
     $('last-call').textContent = last ? `${last.letter} ${last.n}` : '—';
     $('last-call').classList.toggle('no-call', !last);
-    $('call-next').disabled = state.game.status === 'finished' || state.remaining === 0;
+    $('call-next').disabled = terminal || state.remaining === 0;
     $('undo-call').disabled = state.game.calledCount === 0;
     renderBoard();
     renderClaims();
@@ -236,6 +238,7 @@
   function applyState(next) {
     const firstLoad = state === null;
     const gameChanged = state !== null && state.game.id !== next.game.id;
+    logStateChanges(state, next, (key) => LABELS[key] || key);
     state = next;
     if (gameChanged) catDirty = false;
     showApp();

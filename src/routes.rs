@@ -363,6 +363,10 @@ async fn style_css() -> Response {
     asset("text/css; charset=utf-8", assets::STYLE_CSS)
 }
 
+async fn state_log_js() -> Response {
+    asset("text/javascript; charset=utf-8", assets::STATE_LOG_JS)
+}
+
 async fn admin_page() -> Response {
     html(assets::ADMIN_HTML)
 }
@@ -759,6 +763,7 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
     axum::Router::new()
         .route("/", get(player_page))
         .route("/app.js", get(app_js))
+        .route("/state-log.js", get(state_log_js))
         .route("/style.css", get(style_css))
         .route("/admin", get(admin_page))
         .route("/admin.js", get(admin_js))
