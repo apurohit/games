@@ -2,13 +2,71 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::model::{now_ms, Categories, Game, GameArchive, State};
+use serde::Deserialize;
+
+use crate::model::{now_ms, Categories, Game, GameArchive, State, CATEGORY_SCHEMA};
+
+/// On-disk shape, including the single-game fields used before multi-game rooms.
+#[derive(Deserialize)]
+#[serde(default)]
+struct RawState {
+    secret: String,
+    category_schema: u32,
+    next_game_number: u32,
+    games: Vec<Game>,
+    game: Option<Game>,
+    categories: Option<Categories>,
+}
+
+impl Default for RawState {
+    fn default() -> Self {
+        RawState {
+            secret: String::new(),
+            category_schema: 0,
+            next_game_number: 0,
+            games: Vec::new(),
+            game: None,
+            categories: None,
+        }
+    }
+}
+
+fn migrate(raw: RawState) -> State {
+    let mut games = raw.games;
+    if games.is_empty() {
+        if let Some(mut game) = raw.game {
+            game.password_hash = String::new();
+            game.categories = if raw.category_schema < 2 {
+                Categories::default()
+            } else {
+                raw.categories.unwrap_or_default()
+            };
+            games.push(game);
+        }
+    }
+    if raw.category_schema < 2 {
+        for game in &mut games {
+            game.categories = Categories::default();
+        }
+    }
+    let max_number = games.iter().map(|game| game.number).max().unwrap_or(0);
+    let next_game_number = raw
+        .next_game_number
+        .max(1)
+        .max(max_number.saturating_add(1));
+    State {
+        secret: raw.secret,
+        category_schema: CATEGORY_SCHEMA,
+        next_game_number,
+        games,
+    }
+}
 
 pub fn load(data_dir: &Path) -> State {
     let path = data_dir.join("state.json");
     match fs::read(&path) {
-        Ok(bytes) => match serde_json::from_slice::<State>(&bytes) {
-            Ok(state) => state,
+        Ok(bytes) => match serde_json::from_slice::<RawState>(&bytes) {
+            Ok(raw) => migrate(raw),
             Err(err) => {
                 eprintln!("could not parse {}: {err}", path.display());
                 let backup = data_dir.join(format!("state.json.corrupt-{}", now_ms()));
@@ -106,7 +164,7 @@ pub fn load_archives(data_dir: &Path) -> io::Result<Vec<GameArchive>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{random_hex, Call, Category, Claim, ClaimStatus};
+    use crate::model::{random_hex, Call, Category, Claim, ClaimStatus, CATEGORY_SCHEMA};
 
     #[test]
     fn store_round_trip_preserves_game_state() {
@@ -114,11 +172,12 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
 
         let mut state = State::new();
-        state.game.called.push(Call {
+        let mut game = Game::new(1, Categories::default());
+        game.called.push(Call {
             n: 42,
             at: 1_700_000_000_000,
         });
-        state.game.claims.push(Claim {
+        game.claims.push(Claim {
             id: "C-12345678".to_string(),
             player_id: "P-ABCDEF12".to_string(),
             category: Category::Row1,
@@ -126,18 +185,54 @@ mod tests {
             status: ClaimStatus::Pending,
             reason: None,
         });
-        state.game.winners.row1 = Some("C-12345678".to_string());
+        game.winners.row1 = Some("C-12345678".to_string());
+        state.games.push(game);
 
         save(&state, &dir).unwrap();
         let loaded = load(&dir);
 
-        assert_eq!(loaded.game.id, state.game.id);
-        assert_eq!(loaded.game.called.len(), 1);
-        assert_eq!(loaded.game.called[0].n, 42);
-        assert_eq!(loaded.game.claims.len(), 1);
-        assert_eq!(loaded.game.winners.row1, state.game.winners.row1);
-        assert_eq!(loaded.categories.row1, state.categories.row1);
+        assert_eq!(loaded.games.len(), 1);
+        assert_eq!(loaded.games[0].id, state.games[0].id);
+        assert_eq!(loaded.games[0].called.len(), 1);
+        assert_eq!(loaded.games[0].called[0].n, 42);
+        assert_eq!(loaded.games[0].claims.len(), 1);
+        assert_eq!(loaded.games[0].winners.row1, state.games[0].winners.row1);
+        assert_eq!(loaded.games[0].categories.row1, state.games[0].categories.row1);
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_state_migrates_into_one_room() {
+        let dir = std::env::temp_dir().join(format!("bingo-legacy-test-{}", random_hex(8)));
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = serde_json::json!({
+            "secret": "s",
+            "category_schema": 2,
+            "categories": { "jaldi5": true, "row1": false, "row2": false, "row3": false,
+                "row4": false, "row5": false, "col1": false, "col2": false, "col3": false,
+                "col4": false, "col5": false, "diagdown": false, "diagup": false,
+                "fullhouse": false },
+            "game": {
+                "id": "G-1", "number": 4, "started_at": 1, "started": false,
+                "status": "active", "called": [], "players": {}, "claims": [],
+                "winners": {}
+            }
+        });
+        fs::write(dir.join("state.json"), legacy.to_string()).unwrap();
+
+        let state = load(&dir);
+        assert_eq!(state.games.len(), 1);
+        assert_eq!(state.games[0].number, 4);
+        assert_eq!(state.games[0].id, "G-1");
+        assert!(state.games[0].password_hash.is_empty());
+        assert!(state.games[0].categories.jaldi5);
+        assert_eq!(state.next_game_number, 5);
+        assert_eq!(state.category_schema, CATEGORY_SCHEMA);
+
+        save(&state, &dir).unwrap();
+        let written = fs::read_to_string(dir.join("state.json")).unwrap();
+        assert!(!written.contains("\"game\":{"), "legacy field is not reserialized");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -147,20 +242,22 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
 
         let mut state = State::new();
-        state.game.id = "G-1700000000000-abcd".to_string();
-        state.game.started = true;
-        state.game.status = crate::model::Status::Finished;
-        state.game.called.push(Call { n: 5, at: 1 });
+        let mut game = Game::new(1, Categories::default());
+        game.id = "G-1700000000000-abcd".to_string();
+        game.started = true;
+        game.status = crate::model::Status::Finished;
+        game.called.push(Call { n: 5, at: 1 });
+        state.games.push(game);
 
-        archive_game(&state.game, &state.categories, &dir).unwrap();
+        archive_game(&state.games[0], &state.games[0].categories, &dir).unwrap();
         let archives = load_archives(&dir).unwrap();
         assert_eq!(archives.len(), 1);
         assert_eq!(archives[0].game.id, "G-1700000000000-abcd");
         assert_eq!(archives[0].game.status, crate::model::Status::Finished);
         assert_eq!(archives[0].game.called.len(), 1);
-        assert_eq!(archives[0].categories.row1, state.categories.row1);
+        assert_eq!(archives[0].categories.row1, state.games[0].categories.row1);
 
-        archive_game(&state.game, &state.categories, &dir).unwrap();
+        archive_game(&state.games[0], &state.games[0].categories, &dir).unwrap();
         assert_eq!(load_archives(&dir).unwrap().len(), 1);
 
         fs::remove_dir_all(&dir).unwrap();

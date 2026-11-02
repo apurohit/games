@@ -10,10 +10,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use model::{random_hex, Categories, State, CATEGORY_SCHEMA};
+use model::{random_hex, Categories, State};
 
 pub struct Config {
-    pub player_password: String,
     pub admin_password: String,
     pub session_secret: String,
     pub tickets_per_player: usize,
@@ -37,10 +36,9 @@ fn env_flag(name: &str) -> bool {
 }
 
 fn config_from_env() -> Config {
-    let player_password = env::var("PLAYER_PASSWORD").unwrap_or_default();
     let admin_password = env::var("ADMIN_PASSWORD").unwrap_or_default();
-    if player_password.is_empty() || admin_password.is_empty() {
-        eprintln!("FATAL: PLAYER_PASSWORD and ADMIN_PASSWORD must be set");
+    if admin_password.is_empty() {
+        eprintln!("FATAL: ADMIN_PASSWORD must be set");
         std::process::exit(1);
     }
 
@@ -67,7 +65,6 @@ fn config_from_env() -> Config {
     };
 
     Config {
-        player_password,
         admin_password,
         session_secret: String::new(),
         tickets_per_player,
@@ -106,21 +103,18 @@ async fn main() {
     }
 
     let mut state = store::load(&config.data_dir);
-    if state.category_schema < CATEGORY_SCHEMA {
-        state.categories = Categories::default();
-        state.category_schema = CATEGORY_SCHEMA;
+    for game in &mut state.games {
+        game::recalc_status(game);
     }
-    if let Some(categories) = &config.categories {
-        state.categories = categories.clone();
-    }
-    game::recalc_status(&mut state);
     config.session_secret = resolve_secret(&mut state, &config.data_dir);
     if let Err(err) = store::save(&state, &config.data_dir) {
         eprintln!("could not persist initial state: {err}");
     }
-    if state.game.started && state.game.status == model::Status::Finished {
-        if let Err(err) = store::archive_game(&state.game, &state.categories, &config.data_dir) {
-            eprintln!("could not archive finished game {}: {err}", state.game.id);
+    for game in &state.games {
+        if game.started && game.status == model::Status::Finished {
+            if let Err(err) = store::archive_game(game, &game.categories, &config.data_dir) {
+                eprintln!("could not archive finished game {}: {err}", game.id);
+            }
         }
     }
 

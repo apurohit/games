@@ -98,7 +98,7 @@ pub const CATEGORY_ORDER: [Category; 14] = [
 ];
 
 /// Bumped when the category set changes; stored state below this is migrated.
-pub const CATEGORY_SCHEMA: u32 = 2;
+pub const CATEGORY_SCHEMA: u32 = 3;
 
 impl Category {
     pub fn key(self) -> &'static str {
@@ -374,13 +374,18 @@ pub struct Game {
     pub players: BTreeMap<String, Player>,
     pub claims: Vec<Claim>,
     pub winners: Winners,
+    /// SHA-256 hex of the game password; empty when no password is set.
+    #[serde(default)]
+    pub password_hash: String,
+    #[serde(default)]
+    pub categories: Categories,
 }
 
 impl Game {
-    pub fn new() -> Self {
+    pub fn new(number: u32, categories: Categories) -> Self {
         Game {
             id: random_game_id(),
-            number: 1,
+            number,
             started_at: now_ms(),
             started: false,
             status: Status::Active,
@@ -388,24 +393,21 @@ impl Game {
             players: BTreeMap::new(),
             claims: Vec::new(),
             winners: Winners::default(),
+            password_hash: String::new(),
+            categories,
         }
     }
 }
 
-impl Default for Game {
-    fn default() -> Self {
-        Game::new()
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct State {
     #[serde(default)]
     pub secret: String,
     #[serde(default)]
     pub category_schema: u32,
-    pub categories: Categories,
-    pub game: Game,
+    #[serde(default)]
+    pub next_game_number: u32,
+    pub games: Vec<Game>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -420,8 +422,8 @@ impl State {
         State {
             secret: String::new(),
             category_schema: CATEGORY_SCHEMA,
-            categories: Categories::default(),
-            game: Game::new(),
+            next_game_number: 1,
+            games: Vec::new(),
         }
     }
 }

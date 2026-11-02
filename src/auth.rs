@@ -89,40 +89,63 @@ fn hmac_hex(secret: &str, payload: &str) -> String {
     hex::encode(mac.finalize().into_bytes())
 }
 
-pub fn issue_token(secret: &str, role: &str, ttl_ms: u64) -> String {
+pub fn issue_token(secret: &str, role: &str, subject: &str, ttl_ms: u64) -> String {
     let expires = now_ms() + ttl_ms;
-    let payload = format!("v1.{role}.{expires}");
+    let payload = format!("v1.{role}.{subject}.{expires}");
     format!("{payload}.{}", hmac_hex(secret, &payload))
 }
 
-pub fn verify_token(secret: &str, role: &str, token: &str) -> bool {
+pub fn verify_token(secret: &str, role: &str, subject: &str, token: &str) -> bool {
     let parts: Vec<&str> = token.split('.').collect();
-    if parts.len() != 4 || parts[0] != "v1" || parts[1] != role {
+    if parts.len() != 5 || parts[0] != "v1" || parts[1] != role || parts[2] != subject {
         return false;
     }
-    let Ok(expires) = parts[2].parse::<u64>() else {
+    let Ok(expires) = parts[3].parse::<u64>() else {
         return false;
     };
     if expires <= now_ms() {
         return false;
     }
-    let Ok(signature) = hex::decode(parts[3]) else {
+    let Ok(signature) = hex::decode(parts[4]) else {
         return false;
     };
-    let payload = format!("{}.{}.{}", parts[0], parts[1], parts[2]);
+    let payload = format!("{}.{}.{}.{}", parts[0], parts[1], parts[2], parts[3]);
     let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac accepts any key");
     mac.update(payload.as_bytes());
     mac.verify_slice(&signature).is_ok()
 }
 
-pub fn password_matches(provided: &str, expected: &str) -> bool {
-    let a = Sha256::digest(provided.as_bytes());
-    let b = Sha256::digest(expected.as_bytes());
+/// Verify a token and return its subject when the role matches.
+pub fn token_subject(secret: &str, role: &str, token: &str) -> Option<String> {
+    let parts: Vec<&str> = token.split('.').collect();
+    if parts.len() != 5 || parts[0] != "v1" || parts[1] != role {
+        return None;
+    }
+    let subject = parts[2];
+    if verify_token(secret, role, subject, token) {
+        Some(subject.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn hash_password(password: &str) -> String {
+    hex::encode(Sha256::digest(password.as_bytes()))
+}
+
+pub fn hashes_match(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
     let mut diff = 0u8;
-    for i in 0..a.len() {
-        diff |= a[i] ^ b[i];
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        diff |= x ^ y;
     }
     diff == 0
+}
+
+pub fn password_matches(provided: &str, expected: &str) -> bool {
+    hashes_match(&hash_password(provided), &hash_password(expected))
 }
 
 pub fn identity_key(ip: &str, sid: &str) -> String {
@@ -153,22 +176,26 @@ pub fn require_player_key(
     headers: &HeaderMap,
     sid: &str,
     ip: &str,
-) -> Result<String, ApiError> {
+) -> Result<(String, String), ApiError> {
     let token = parse_cookie(headers, "bingo_player").ok_or_else(ApiError::unauth)?;
-    if !verify_token(&app.config.session_secret, "player", &token) {
-        return Err(ApiError::unauth());
-    }
+    let game_id = token_subject(&app.config.session_secret, "player", &token)
+        .ok_or_else(ApiError::unauth)?;
     let key = identity_key(ip, sid);
     let state = app.state.lock().expect("state lock");
-    if !state.game.players.contains_key(&key) {
+    let game = state
+        .games
+        .iter()
+        .find(|game| game.id == game_id)
+        .ok_or_else(ApiError::unauth)?;
+    if !game.players.contains_key(&key) {
         return Err(ApiError::unauth());
     }
-    Ok(key)
+    Ok((game_id, key))
 }
 
 pub fn is_admin(app: &AppState, headers: &HeaderMap) -> bool {
     parse_cookie(headers, "bingo_admin")
-        .map(|token| verify_token(&app.config.session_secret, "admin", &token))
+        .map(|token| token_subject(&app.config.session_secret, "admin", &token).is_some())
         .unwrap_or(false)
 }
 
@@ -206,19 +233,37 @@ mod tests {
     #[test]
     fn tokens_validate_and_expire() {
         let secret = "test-secret";
-        let token = issue_token(secret, "player", 60_000);
-        assert!(verify_token(secret, "player", &token));
-        assert!(!verify_token(secret, "admin", &token));
-        assert!(!verify_token("other", "player", &token));
+        let token = issue_token(secret, "player", "G-1", 60_000);
+        assert!(verify_token(secret, "player", "G-1", &token));
+        assert!(!verify_token(secret, "admin", "G-1", &token));
+        assert!(!verify_token("other", "player", "G-1", &token));
 
-        let expired = issue_token(secret, "player", 0);
-        assert!(!verify_token(secret, "player", &expired));
+        let expired = issue_token(secret, "player", "G-1", 0);
+        assert!(!verify_token(secret, "player", "G-1", &expired));
+    }
+
+    #[test]
+    fn tokens_are_bound_to_their_subject() {
+        let token = issue_token("s", "player", "G-1", 60_000);
+        assert!(verify_token("s", "player", "G-1", &token));
+        assert!(!verify_token("s", "player", "G-2", &token));
+        assert_eq!(token_subject("s", "player", &token).as_deref(), Some("G-1"));
+        assert!(token_subject("s", "admin", &token).is_none());
+        assert!(token_subject("s", "player", "garbage").is_none());
     }
 
     #[test]
     fn passwords_match_only_when_equal() {
         assert!(password_matches("hunter2", "hunter2"));
         assert!(!password_matches("hunter2", "hunter3"));
+    }
+
+    #[test]
+    fn password_hashes_compare_in_constant_time() {
+        let hash = hash_password("alpha");
+        assert!(hashes_match(&hash, &hash));
+        assert!(!hashes_match(&hash, &hash_password("beta")));
+        assert!(!hashes_match(&hash, "short"));
     }
 
     #[test]
