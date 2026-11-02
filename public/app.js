@@ -232,6 +232,9 @@
     $('player-tag').textContent = name ? `#${state.me.id}` : '';
     $('game-number').textContent = state.game.number;
     $('game-id').textContent = `· ${state.game.id}`;
+    $('game-status').hidden = !state.game.started;
+    $('game-status').textContent = state.game.status;
+    $('game-status').className = `status-pill ${state.game.status}`;
 
     $('waiting').hidden = state.game.started;
     $('game-content').hidden = !state.game.started;
