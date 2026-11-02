@@ -155,6 +155,9 @@ struct TriviaScoreView {
 struct TriviaQuestionSummaryView {
     number: usize,
     prompt: String,
+    choices: [String; 4],
+    correct: u8,
+    my_choice: Option<u8>,
     quickest: Option<TriviaAnswerView>,
 }
 
@@ -352,7 +355,7 @@ fn trivia_result_view(game: &Game, my_choice: Option<u8>) -> Option<TriviaResult
     })
 }
 
-fn trivia_summary_view(game: &Game) -> Option<TriviaSummaryView> {
+fn trivia_summary_view(game: &Game, player_key: Option<&str>) -> Option<TriviaSummaryView> {
     if game.trivia.phase != TriviaPhase::Done {
         return None;
     }
@@ -377,7 +380,17 @@ fn trivia_summary_view(game: &Game) -> Option<TriviaSummaryView> {
             .map(|(index, question)| TriviaQuestionSummaryView {
                 number: index + 1,
                 prompt: question.prompt.clone(),
-                quickest: correct_answer_views(game, index).into_iter().next(),
+                choices: question.choices.clone(),
+                correct: question.answer,
+                my_choice: player_key.and_then(|key| {
+                    game.trivia
+                        .answers
+                        .get(index)
+                        .and_then(|answers| answers.get(key))
+                        .map(|answer| answer.choice)
+                }),
+                quickest: trivia::quickest_correct(game, index)
+                    .and_then(|(key, at)| trivia_answer_view(game, key, at)),
             })
             .collect(),
     })
@@ -398,7 +411,7 @@ fn build_trivia_player_view(game: &Game, player_key: &str) -> Option<TriviaPlaye
         question: trivia_question_view(game),
         my_choice,
         result: trivia_result_view(game, my_choice),
-        summary: trivia_summary_view(game),
+        summary: trivia_summary_view(game, Some(player_key)),
     })
 }
 
@@ -415,7 +428,7 @@ fn build_trivia_admin_view(game: &Game) -> Option<TriviaAdminView> {
             trivia_question_view(game)
         },
         result: trivia_result_view(game, None),
-        summary: trivia_summary_view(game),
+        summary: trivia_summary_view(game, None),
         player_count: game.players.len(),
     })
 }

@@ -280,31 +280,43 @@
     )).join('')}</ol>`;
   }
 
+  function choiceLabel(question, index) {
+    return `${'ABCD'[index]}. ${esc(question.choices[index])}`;
+  }
+
   function renderTriviaSummary(summary) {
     const element = $('trivia-summary');
     if (!summary) {
       element.hidden = true;
       return;
     }
+    const questions = summary.questions || [];
     const scores = summary.scores || [];
-    const best = scores.length ? scores[0].correct : 0;
-    const leaders = scores.filter((score) => score.correct === best);
-    const total = summary.totalCorrect || 0;
+    const mine = scores.find((score) => score.playerId === state.me.id);
+    const correct = mine ? mine.correct : 0;
+    const fastest = questions.filter((question) => question.quickest).length;
+    $('trivia-summary-fastest').textContent =
+      `${fastest} fastest correct answer${fastest === 1 ? '' : 's'}`;
     $('trivia-summary-total').textContent =
-      `${total} correct answer${total === 1 ? '' : 's'} across ${summary.questions.length} question${summary.questions.length === 1 ? '' : 's'}`;
-    $('trivia-summary-top').innerHTML = leaders.length
-      ? `Most correct: ${leaders.map((score) => triviaPlayerLabel(score)).join(', ')} (${best})`
-      : 'No correct answers';
-    $('trivia-standings').innerHTML = scores.length
-      ? scores.map((score) => (
-        `<li>${triviaPlayerLabel(score)}<span class="trivia-time">${score.correct} correct</span></li>`
-      )).join('')
-      : '<li class="muted">No players</li>';
-    $('trivia-quickest-list').innerHTML = summary.questions.map((question) => (
-      `<li><span class="trivia-question">Q${question.number}. ${esc(question.prompt)}</span>${question.quickest
-        ? `<span class="trivia-time">${triviaPlayerLabel(question.quickest)} · ${elapsedLabel(question.quickest.elapsedMs)}</span>`
-        : '<span class="trivia-time muted">No correct answers</span>'}</li>`
-    )).join('');
+      `You answered ${correct} of ${questions.length} correctly.`;
+    $('trivia-answers').innerHTML = questions.map((question) => {
+      const answered = question.myChoice !== null && question.myChoice !== undefined;
+      const isCorrect = answered && question.myChoice === question.correct;
+      let answer = '<span class="muted">No answer</span>';
+      if (answered) {
+        const status = isCorrect
+          ? '<span class="trivia-answer-correct">Correct</span>'
+          : '<span class="trivia-answer-wrong">Incorrect</span>';
+        answer = `${choiceLabel(question, question.myChoice)} ${status}`;
+      }
+      const correction = isCorrect
+        ? ''
+        : `<div class="muted">Correct answer: ${choiceLabel(question, question.correct)}</div>`;
+      const quickest = question.quickest
+        ? `${triviaPlayerLabel(question.quickest)} · ${elapsedLabel(question.quickest.elapsedMs)}`
+        : '<span class="muted">No correct answers</span>';
+      return `<li><div class="trivia-question">Q${question.number}. ${esc(question.prompt)}</div><div>Your answer: ${answer}</div>${correction}<div class="trivia-time">Fastest: ${quickest}</div></li>`;
+    }).join('');
     element.hidden = false;
   }
 
@@ -446,18 +458,25 @@
     event.preventDefault();
     const errorElement = $('login-error');
     errorElement.hidden = true;
+    const username = $('username').value.trim();
     try {
       await api('/api/player/login', {
         method: 'POST',
         body: JSON.stringify({
           password: $('password').value,
-          username: $('username').value,
+          username,
         }),
       });
+      if (username) {
+        try {
+          localStorage.setItem('bingo.playerName', username);
+        } catch (_) {
+          // Storage may be unavailable; the login still works.
+        }
+      }
       await refresh();
       startPolling();
       $('password').value = '';
-      $('username').value = '';
     } catch (error) {
       errorElement.textContent = error.message;
       errorElement.hidden = false;
@@ -547,6 +566,12 @@
   });
 
   (async () => {
+    try {
+      const savedName = localStorage.getItem('bingo.playerName');
+      if (savedName) $('username').value = savedName;
+    } catch (_) {
+      // Storage may be unavailable; start with an empty name.
+    }
     try {
       applyState(await api('/api/state'));
       startPolling();

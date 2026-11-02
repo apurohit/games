@@ -29,6 +29,17 @@
 
       <div id="game-banner" class="banner" hidden></div>
 
+      <section class="card" id="trivia-summary-card" hidden>
+        <h2>Final results</h2>
+        <div id="trivia-summary-fastest" class="muted"></div>
+        <div id="trivia-summary-total" class="muted"></div>
+        <div id="trivia-summary-top" class="trivia-highlight"></div>
+        <h3>Correct answers by player</h3>
+        <ol id="trivia-standings" class="trivia-standings"></ol>
+        <h3>Quickest correct answer per question</h3>
+        <ol id="trivia-quickest-list" class="trivia-standings"></ol>
+      </section>
+
       <section class="card" id="games-card">
         <h2>Games</h2>
         <form id="create-game-form" class="row">
@@ -108,16 +119,6 @@
           <button id="reveal-question" type="button">Reveal</button>
           <button id="next-question" type="button">Next question</button>
         </div>
-      </section>
-
-      <section class="card" id="trivia-summary-card" hidden>
-        <h2>Final results</h2>
-        <div id="trivia-summary-total" class="muted"></div>
-        <div id="trivia-summary-top" class="trivia-highlight"></div>
-        <h3>Correct answers by player</h3>
-        <ol id="trivia-standings" class="trivia-standings"></ol>
-        <h3>Quickest correct answer per question</h3>
-        <ol id="trivia-quickest-list" class="trivia-standings"></ol>
       </section>
 
       <div id="admin-game-content">

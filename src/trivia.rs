@@ -309,10 +309,8 @@ pub fn correct_answers(game: &Game, question_index: usize) -> Vec<(&str, u64)> {
     correct
 }
 
-pub fn quickest_correct(game: &Game) -> Option<(&str, u64)> {
-    correct_answers(game, game.trivia.current)
-        .into_iter()
-        .next()
+pub fn quickest_correct(game: &Game, question_index: usize) -> Option<(&str, u64)> {
+    correct_answers(game, question_index).into_iter().next()
 }
 
 /// Every player's correct-answer count, highest first. Players who did not
@@ -509,7 +507,7 @@ mod tests {
         assert_eq!(counts[usize::from(wrong)], 1);
         assert_eq!(counts[usize::from(correct)], 1);
 
-        let (key, at) = quickest_correct(&game).unwrap();
+        let (key, at) = quickest_correct(&game, 0).unwrap();
         assert_eq!(key, "right-second");
         assert!(at >= game.trivia.question_started_at);
     }

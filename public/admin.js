@@ -354,6 +354,9 @@
     const best = scores.length ? scores[0].correct : 0;
     const leaders = scores.filter((score) => score.correct === best);
     const total = summary.totalCorrect || 0;
+    const fastest = summary.questions.filter((question) => question.quickest).length;
+    $('trivia-summary-fastest').textContent =
+      `${fastest} fastest correct answer${fastest === 1 ? '' : 's'}`;
     $('trivia-summary-total').textContent =
       `${total} correct answer${total === 1 ? '' : 's'} across ${summary.questions.length} question${summary.questions.length === 1 ? '' : 's'}`;
     $('trivia-summary-top').innerHTML = leaders.length
@@ -417,6 +420,7 @@
     if (!game) {
       $('game-panel').hidden = true;
       $('game-banner').hidden = true;
+      $('trivia-summary-card').hidden = true;
       return;
     }
     $('game-panel').hidden = false;

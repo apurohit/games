@@ -383,6 +383,12 @@ button.small {
 .trivia-standings li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .trivia-standings .trivia-question { flex: 1; }
 .trivia-time { color: var(--muted); white-space: nowrap; }
+.trivia-answers { list-style: none; padding-left: 0; display: grid; gap: 10px; }
+.trivia-answers li { border-top: 1px solid var(--border); padding-top: 10px; }
+.trivia-answers li:first-child { border-top: 0; padding-top: 0; }
+.trivia-answers .trivia-question { font-weight: 600; margin-bottom: 2px; }
+.trivia-answer-correct { color: var(--success); font-weight: 700; }
+.trivia-answer-wrong { color: var(--danger); font-weight: 700; }
 
 select {
   padding: 10px 12px;
