@@ -26,6 +26,7 @@
     { letter: 'O', lo: 61 },
   ];
   const LABELS = Object.fromEntries(CATEGORIES.map((category) => [category.key, category.label]));
+  const TERMINAL_STATUSES = new Set(['finished', 'aborted']);
 
   let state = null;
   let pollTimer = null;
@@ -185,6 +186,23 @@
       : '<li class="muted">No players yet.</li>';
   }
 
+  function renderBanner() {
+    const banner = $('game-banner');
+    if (!TERMINAL_STATUSES.has(state.game.status)) {
+      banner.hidden = true;
+      return;
+    }
+    const parts = CATEGORIES
+      .filter((category) => state.settings.categories[category.key] && state.winners[category.key])
+      .map((category) => {
+        const winner = state.winners[category.key];
+        return `${LABELS[category.key]}: ${winner.playerName || winner.playerId}`;
+      });
+    const label = state.game.status === 'aborted' ? 'Game aborted' : 'Game over';
+    banner.textContent = parts.length ? `${label} — ${parts.join(', ')}` : label;
+    banner.hidden = false;
+  }
+
   function render() {
     if (!state) return;
     const started = Boolean(state.game.started);
@@ -193,6 +211,7 @@
     $('admin-status').textContent = started ? state.game.status : 'lobby';
     $('admin-status').className = `status-pill ${started ? state.game.status : 'active'}`;
     $('admin-player-count').textContent = state.game.players.length;
+    renderBanner();
     $('start-controls').hidden = started;
     $('call-controls').hidden = !started;
     $('categories-card').hidden = started;

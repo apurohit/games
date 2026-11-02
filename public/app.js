@@ -26,6 +26,7 @@
     { letter: 'O', lo: 61 },
   ];
   const LABELS = Object.fromEntries(CATEGORIES.map((category) => [category.key, category.label]));
+  const TERMINAL_STATUSES = new Set(['finished', 'aborted']);
 
   let state = null;
   let pollTimer = null;
@@ -211,7 +212,7 @@
 
   function renderBanner() {
     const banner = $('game-banner');
-    if (state.game.status !== 'finished') {
+    if (!TERMINAL_STATUSES.has(state.game.status)) {
       banner.hidden = true;
       return;
     }
@@ -221,7 +222,8 @@
         const winner = state.winners[category.key];
         return `${LABELS[category.key]}: ${winner.playerName || winner.playerId}`;
       });
-    banner.textContent = `Game over — ${parts.join(', ')}`;
+    const label = state.game.status === 'aborted' ? 'Game aborted' : 'Game over';
+    banner.textContent = parts.length ? `${label} — ${parts.join(', ')}` : label;
     banner.hidden = false;
   }
 
@@ -235,6 +237,7 @@
     $('game-status').hidden = !state.game.started;
     $('game-status').textContent = state.game.status;
     $('game-status').className = `status-pill ${state.game.status}`;
+    renderBanner();
 
     $('waiting').hidden = state.game.started;
     $('game-content').hidden = !state.game.started;
@@ -249,7 +252,6 @@
     renderClaims();
     renderWins();
     renderWinners();
-    renderBanner();
   }
 
   function applyState(next) {

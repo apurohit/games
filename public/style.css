@@ -107,6 +107,11 @@ li { margin: 6px 0; }
   color: var(--success);
 }
 
+.status-pill.aborted {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
 .muted { color: var(--muted); }
 .error { color: var(--danger); }
 .label {
