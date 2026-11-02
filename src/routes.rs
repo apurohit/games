@@ -627,12 +627,85 @@ fn build_admin_state(
     }
 }
 
+fn trivia_position(game: &Game) -> String {
+    format!(
+        "Q{}/{}",
+        game.trivia.current + 1,
+        game.trivia.questions.len()
+    )
+}
+
+fn trivia_timing(game: &Game) -> String {
+    if game.trivia.config.timed {
+        format!("timed {}s", game.trivia.config.seconds)
+    } else {
+        "untimed".to_string()
+    }
+}
+
+fn choice_letter(choice: u8) -> char {
+    (b'A' + choice) as char
+}
+
+fn log_trivia_question_started(game: &Game) {
+    let Some(question) = game.trivia.questions.get(game.trivia.current) else {
+        return;
+    };
+    println!(
+        "[bingo] Trivia question started — game {} ({}) {} · {} · {}",
+        game.number,
+        game.id,
+        trivia_position(game),
+        question.category,
+        trivia_timing(game)
+    );
+}
+
+fn log_trivia_question_revealed(game: &Game) {
+    let Some(question) = game.trivia.questions.get(game.trivia.current) else {
+        return;
+    };
+    let answers = game
+        .trivia
+        .answers
+        .get(game.trivia.current)
+        .map(|answers| answers.len())
+        .unwrap_or(0);
+    println!(
+        "[bingo] Trivia question revealed — game {} ({}) {} · {answers} answer(s) · correct {}",
+        game.number,
+        game.id,
+        trivia_position(game),
+        choice_letter(question.answer)
+    );
+}
+
+fn tick_trivia(game: &mut Game) -> bool {
+    let timed_out = trivia::tick(game);
+    if timed_out {
+        let answers = game
+            .trivia
+            .answers
+            .get(game.trivia.current)
+            .map(|answers| answers.len())
+            .unwrap_or(0);
+        println!(
+            "[bingo] Trivia question timed out — game {} ({}) {} after {}s · {answers} answer(s)",
+            game.number,
+            game.id,
+            trivia_position(game),
+            game.trivia.config.seconds
+        );
+    }
+    timed_out
+}
+
 fn tick_game(app: &AppState, state: &mut GameState, game_id: &str) -> Result<(), ApiError> {
     let changed = state
         .games
         .iter_mut()
         .find(|game| game.id == game_id)
-        .map(trivia::tick)
+        .map(tick_trivia)
         .unwrap_or(false);
     if changed {
         persist(app, state)?;
@@ -746,6 +819,14 @@ async fn player_login(
     }
     if let Err(err) = persist(&app, &state) {
         return err.into_response();
+    }
+
+    if let Ok((game, player)) = player_in_game(&state, &game_id, &key) {
+        let name = player.name.clone().unwrap_or_else(|| player.id.clone());
+        println!(
+            "[bingo] Player joined — {name} ({}) · {:?} game {} ({})",
+            player.id, game.kind, game.number, game.id
+        );
     }
 
     let token = auth::issue_token(
@@ -1104,6 +1185,11 @@ async fn admin_start(
     };
     persist(&app, &state)?;
     println!("[bingo] Game started — game {number} ({game_id})");
+    if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+        if game.kind == GameKind::Trivia {
+            log_trivia_question_started(game);
+        }
+    }
     Ok(Json(build_admin_state(
         &state,
         Some(&game_id),
@@ -1277,6 +1363,15 @@ async fn admin_trivia_config(
         )?;
     }
     persist(&app, &state)?;
+    if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+        println!(
+            "[bingo] Trivia configuration saved — game {} ({}) · {} questions · {}",
+            game.number,
+            game.id,
+            game.trivia.config.question_count,
+            trivia_timing(game)
+        );
+    }
     Ok(Json(build_admin_state(
         &state,
         Some(&game_id),
@@ -1291,12 +1386,19 @@ async fn admin_reveal(
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
     let mut state = app.state.lock().expect("state lock");
-    {
+    let revealed_now = {
         let game = game::get_game_mut(&mut state, &game_id)?;
-        trivia::tick(game);
+        let was_answering = game.trivia.phase == TriviaPhase::Answering;
+        let timed_out = tick_trivia(game);
         trivia::reveal(game)?;
-    }
+        was_answering && !timed_out
+    };
     persist(&app, &state)?;
+    if revealed_now {
+        if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+            log_trivia_question_revealed(game);
+        }
+    }
     Ok(Json(build_admin_state(
         &state,
         Some(&game_id),
@@ -1313,7 +1415,7 @@ async fn admin_next_question(
     let mut state = app.state.lock().expect("state lock");
     let (finished, number) = {
         let game = game::get_game_mut(&mut state, &game_id)?;
-        trivia::tick(game);
+        tick_trivia(game);
         let finished = trivia::next_question(game)?;
         (finished, game.number)
     };
@@ -1325,6 +1427,8 @@ async fn admin_next_question(
             }
         }
         println!("[bingo] Game finished — game {number} ({game_id})");
+    } else if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+        log_trivia_question_started(game);
     }
     Ok(Json(build_admin_state(
         &state,
@@ -1352,7 +1456,7 @@ async fn trivia_answer(
 
     let revealed = {
         let game = game::get_game_mut(&mut state, &game_id)?;
-        trivia::tick(game)
+        tick_trivia(game)
     };
     if revealed {
         persist(&app, &state)?;
@@ -1365,6 +1469,31 @@ async fn trivia_answer(
     }
     persist(&app, &state)?;
     let (game, player) = player_in_game(&state, &game_id, &key)?;
+    if let (Some(question), Some(answer)) = (
+        game.trivia.questions.get(body.question),
+        game.trivia
+            .answers
+            .get(body.question)
+            .and_then(|answers| answers.get(&key)),
+    ) {
+        let name = player.name.clone().unwrap_or_else(|| player.id.clone());
+        let elapsed = answer.at.saturating_sub(game.trivia.question_started_at);
+        println!(
+            "[bingo] Trivia answer submitted — {name} ({}) game {} ({}) Q{}/{} chose {} · {} · {:.1}s",
+            player.id,
+            game.number,
+            game.id,
+            body.question + 1,
+            game.trivia.questions.len(),
+            choice_letter(body.choice),
+            if body.choice == question.answer {
+                "correct"
+            } else {
+                "wrong"
+            },
+            elapsed as f64 / 1000.0
+        );
+    }
     Ok(Json(build_player_state(game, player, &key)))
 }
 
