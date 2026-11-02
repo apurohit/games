@@ -363,10 +363,6 @@ async fn style_css() -> Response {
     asset("text/css; charset=utf-8", assets::STYLE_CSS)
 }
 
-async fn state_log_js() -> Response {
-    asset("text/javascript; charset=utf-8", assets::STATE_LOG_JS)
-}
-
 async fn admin_page() -> Response {
     html(assets::ADMIN_HTML)
 }
@@ -636,8 +632,10 @@ async fn claim(
 
     let mut state = app.state.lock().expect("state lock");
     ensure_player_persisted(&app, &mut state, &key, &ip)?;
-    game::add_claim(&mut state, &key, category)?;
+    let claim = game::add_claim(&mut state, &key, category)?;
     persist(&app, &state)?;
+    let name = player_name(&state, &claim.player_id).unwrap_or_else(|| claim.player_id.clone());
+    println!("[bingo] Claim — {name} ({})", claim.category.label());
 
     let player = state
         .game
@@ -664,6 +662,10 @@ async fn admin_start(
     let mut state = app.state.lock().expect("state lock");
     game::start_game(&mut state)?;
     persist(&app, &state)?;
+    println!(
+        "[bingo] Game started — game {} ({})",
+        state.game.number, state.game.id
+    );
     Ok(Json(build_admin_state(&state)))
 }
 
@@ -673,8 +675,9 @@ async fn admin_call(
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
     let mut state = app.state.lock().expect("state lock");
-    game::call_next(&mut state)?;
+    let call = game::call_next(&mut state)?;
     persist(&app, &state)?;
+    println!("[bingo] Number called — {} {}", letter(call.n), call.n);
     Ok(Json(build_admin_state(&state)))
 }
 
@@ -697,7 +700,18 @@ async fn admin_confirm_winner(
     auth::require_admin(&app, &headers)?;
     let mut state = app.state.lock().expect("state lock");
     game::confirm_winner(&mut state, &claim_id)?;
+    let finished = state.game.status == Status::Finished;
     persist(&app, &state)?;
+    if let Some(claim) = state.game.claims.iter().find(|claim| claim.id == claim_id) {
+        let name = player_name(&state, &claim.player_id).unwrap_or_else(|| claim.player_id.clone());
+        println!("[bingo] Claim approved — {name} ({})", claim.category.label());
+    }
+    if finished {
+        println!(
+            "[bingo] Game finished — game {} ({})",
+            state.game.number, state.game.id
+        );
+    }
     Ok(Json(build_admin_state(&state)))
 }
 
@@ -763,7 +777,6 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
     axum::Router::new()
         .route("/", get(player_page))
         .route("/app.js", get(app_js))
-        .route("/state-log.js", get(state_log_js))
         .route("/style.css", get(style_css))
         .route("/admin", get(admin_page))
         .route("/admin.js", get(admin_js))

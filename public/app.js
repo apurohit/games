@@ -255,7 +255,6 @@
   function applyState(next) {
     const firstLoad = state === null;
     const gameChanged = state !== null && state.game.id !== next.game.id;
-    logStateChanges(state, next, (key) => LABELS[key] || key);
     state = next;
     showGame();
     render();
