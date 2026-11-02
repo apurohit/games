@@ -574,6 +574,40 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_winner_blocks_later_claims() {
+        let mut state = State::new();
+        add_player_with_daubs(
+            &mut state,
+            "k1",
+            vec![(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)],
+        );
+        add_player_with_daubs(
+            &mut state,
+            "k2",
+            vec![(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)],
+        );
+
+        let first = add_claim(&mut state, "k1", Category::Row1).unwrap();
+        let second = add_claim(&mut state, "k2", Category::Row1).unwrap();
+        assert_eq!(second.status, ClaimStatus::Pending);
+
+        confirm_winner(&mut state, &first.id).unwrap();
+
+        let other = state
+            .game
+            .claims
+            .iter()
+            .find(|claim| claim.id == second.id)
+            .unwrap();
+        assert_eq!(other.status, ClaimStatus::Rejected);
+        assert_eq!(other.reason.as_deref(), Some("Category already won"));
+
+        let error = add_claim(&mut state, "k2", Category::Row1).unwrap_err();
+        assert_eq!(error.status.as_u16(), 409);
+        assert_eq!(error.message, "Prize already won");
+    }
+
+    #[test]
     fn call_next_never_repeats_numbers() {
         let mut state = State::new();
         let mut seen = BTreeSet::new();
