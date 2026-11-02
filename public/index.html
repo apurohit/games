@@ -12,6 +12,8 @@
       <h1>Bingo</h1>
       <p class="muted">Enter the game password to get your ticket.</p>
       <form id="login-form">
+        <label for="username">Your name <span class="muted">(optional)</span></label>
+        <input id="username" name="username" type="text" maxlength="24" autocomplete="nickname" placeholder="e.g. Asha">
         <label for="password">Game password</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required>
         <button type="submit">Enter</button>
@@ -24,6 +26,7 @@
         <div class="player">
           <div class="label">Player</div>
           <strong id="player-id" class="player-name">—</strong>
+          <div id="player-tag" class="muted player-tag"></div>
         </div>
         <div class="muted">Game <span id="game-number">—</span></div>
         <button id="logout" class="ghost" type="button">Leave</button>

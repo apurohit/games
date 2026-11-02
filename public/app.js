@@ -192,7 +192,7 @@
       const winner = state.winners[category.key];
       const disabled = !state.settings.categories[category.key];
       const suffix = disabled ? ' <span class="muted">(disabled)</span>' : '';
-      const value = winner ? `<strong>${esc(winner.playerId)}</strong>` : '<span class="muted">—</span>';
+      const value = winner ? `<strong>${esc(winner.playerName || winner.playerId)}</strong>` : '<span class="muted">—</span>';
       const when = winner ? ` <span class="muted">${fmtTime(winner.at)}</span>` : '';
       return `<li>${esc(LABELS[category.key])}${suffix}: ${value}${when}</li>`;
     }).join('');
@@ -206,14 +206,19 @@
     }
     const parts = CATEGORIES
       .filter((category) => state.settings.categories[category.key] && state.winners[category.key])
-      .map((category) => `${LABELS[category.key]}: ${state.winners[category.key].playerId}`);
+      .map((category) => {
+        const winner = state.winners[category.key];
+        return `${LABELS[category.key]}: ${winner.playerName || winner.playerId}`;
+      });
     banner.textContent = `Game over — ${parts.join(', ')}`;
     banner.hidden = false;
   }
 
   function render() {
     if (!state) return;
-    $('player-id').textContent = state.me.id;
+    const name = state.me.name;
+    $('player-id').textContent = name || state.me.id;
+    $('player-tag').textContent = name ? `#${state.me.id}` : '';
     $('game-number').textContent = state.game.number;
     $('called-count').textContent = state.game.calledCount;
     const last = state.game.lastCall;
@@ -263,11 +268,15 @@
     try {
       await api('/api/player/login', {
         method: 'POST',
-        body: JSON.stringify({ password: $('password').value }),
+        body: JSON.stringify({
+          password: $('password').value,
+          username: $('username').value,
+        }),
       });
       await refresh();
       startPolling();
       $('password').value = '';
+      $('username').value = '';
     } catch (error) {
       errorElement.textContent = error.message;
       errorElement.hidden = false;

@@ -84,6 +84,7 @@ struct TicketView {
 struct ClaimView {
     id: String,
     player_id: String,
+    player_name: Option<String>,
     category: Category,
     at: u64,
     status: crate::model::ClaimStatus,
@@ -95,6 +96,7 @@ struct ClaimView {
 struct WinnerView {
     claim_id: String,
     player_id: String,
+    player_name: Option<String>,
     at: u64,
 }
 
@@ -109,6 +111,7 @@ struct SettingsView {
 #[serde(rename_all = "camelCase")]
 struct MeView {
     id: String,
+    name: Option<String>,
     tickets: Vec<TicketView>,
     claims: Vec<ClaimView>,
 }
@@ -144,23 +147,35 @@ fn game_view(game: &Game) -> GameView {
     }
 }
 
-fn winner_for(game: &Game, category: Category) -> Option<WinnerView> {
-    let claim_id = game.winners.get(category)?;
-    game.claims
+fn player_name(state: &GameState, player_id: &str) -> Option<String> {
+    state
+        .game
+        .players
+        .values()
+        .find(|player| player.id == player_id)
+        .and_then(|player| player.name.clone())
+}
+
+fn winner_for(state: &GameState, category: Category) -> Option<WinnerView> {
+    let claim_id = state.game.winners.get(category)?;
+    state
+        .game
+        .claims
         .iter()
         .find(|claim| &claim.id == claim_id)
         .map(|claim| WinnerView {
             claim_id: claim.id.clone(),
             player_id: claim.player_id.clone(),
+            player_name: player_name(state, &claim.player_id),
             at: claim.at,
         })
 }
 
-fn winners_view(game: &Game) -> WinnersView {
+fn winners_view(state: &GameState) -> WinnersView {
     CATEGORY_ORDER
         .iter()
         .filter_map(|&category| {
-            winner_for(game, category).map(|winner| (category.key(), winner))
+            winner_for(state, category).map(|winner| (category.key(), winner))
         })
         .collect()
 }
@@ -173,10 +188,11 @@ fn ticket_view(ticket: &Ticket) -> TicketView {
     }
 }
 
-fn claim_view(claim: &Claim) -> ClaimView {
+fn claim_view(state: &GameState, claim: &Claim) -> ClaimView {
     ClaimView {
         id: claim.id.clone(),
         player_id: claim.player_id.clone(),
+        player_name: player_name(state, &claim.player_id),
         category: claim.category,
         at: claim.at,
         status: claim.status,
@@ -190,16 +206,17 @@ fn build_player_state(state: &GameState, player: &Player) -> PlayerState {
         settings: SettingsView {
             categories: state.categories.clone(),
         },
-        winners: winners_view(&state.game),
+        winners: winners_view(state),
         me: MeView {
             id: player.id.clone(),
+            name: player.name.clone(),
             tickets: player.tickets.iter().map(ticket_view).collect(),
             claims: state
                 .game
                 .claims
                 .iter()
                 .filter(|claim| claim.player_id == player.id)
-                .map(claim_view)
+                .map(|claim| claim_view(state, claim))
                 .collect(),
         },
     }
@@ -221,8 +238,8 @@ fn build_admin_state(state: &GameState) -> AdminState {
         settings: SettingsView {
             categories: state.categories.clone(),
         },
-        winners: winners_view(game),
-        claims: game.claims.iter().map(claim_view).collect(),
+        winners: winners_view(state),
+        claims: game.claims.iter().map(|claim| claim_view(state, claim)).collect(),
         remaining: 75usize.saturating_sub(game.called.len()),
     }
 }
@@ -297,15 +314,44 @@ async fn health() -> Response {
 #[derive(Deserialize)]
 struct LoginBody {
     password: String,
+    #[serde(default)]
+    username: Option<String>,
 }
 
 async fn player_login(
     AxumState(app): AxumState<Arc<AppState>>,
+    Extension(SessionId(sid)): Extension<SessionId>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<LoginBody>,
 ) -> Response {
     if !auth::password_matches(&body.password, &app.config.player_password) {
         return ApiError::new(StatusCode::UNAUTHORIZED, "Wrong password").into_response();
     }
+
+    let ip = auth::client_ip(&headers, addr, app.config.trust_proxy);
+    let key = auth::identity_key(&ip, &sid);
+    let name = body
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| name.chars().take(24).collect::<String>());
+
+    {
+        let mut state = app.state.lock().expect("state lock");
+        {
+            let (player, _) =
+                game::ensure_player(&mut state, &key, &ip, app.config.tickets_per_player);
+            if let Some(name) = name {
+                player.name = Some(name);
+            }
+        }
+        if let Err(err) = persist(&app, &state) {
+            return err.into_response();
+        }
+    }
+
     let token = auth::issue_token(&app.config.session_secret, "player", 2_592_000_000);
     let mut response = Json(json!({ "ok": true })).into_response();
     response.headers_mut().append(

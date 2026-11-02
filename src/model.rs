@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rand::RngCore;
+use rand::{Rng, RngCore};
 use serde::{Deserialize, Serialize};
 
 pub fn now_ms() -> u64 {
@@ -30,7 +30,7 @@ pub fn random_claim_id() -> String {
 }
 
 pub fn random_player_id() -> String {
-    format!("P-{}", random_hex(4).to_uppercase())
+    rand::thread_rng().gen_range(10_000..100_000).to_string()
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -345,6 +345,8 @@ pub struct Ticket {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Player {
     pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
     pub ip: String,
     pub created_at: u64,
     pub tickets: Vec<Ticket>,
@@ -477,6 +479,16 @@ mod tests {
                 Category::DiagUp,
             ]
         );
+    }
+
+    #[test]
+    fn player_ids_are_five_digits() {
+        for _ in 0..50 {
+            let id = random_player_id();
+            assert_eq!(id.len(), 5, "{id}");
+            assert!(id.bytes().all(|byte| byte.is_ascii_digit()), "{id}");
+            assert_ne!(id.as_bytes()[0], b'0', "{id}");
+        }
     }
 
     #[test]

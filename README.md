@@ -70,6 +70,7 @@ Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app be
 - Prizes: each row, each column, both diagonals, Full House, and Quick 5 / Jaldi 5 (any five marked). The enabled set is configurable (see above). Each enabled prize has one winner, and the game finishes when all are won.
 - Players daub called numbers on their own ticket and claim a prize. The admin sees claims in order and marks the first caller.
 - Admin undo removes the last called number and any daubs of it; winners that no longer qualify are revoked. Clearing a winner lets the admin pick again.
+- Players can enter an optional display name at login; the admin sees it next to the 5-digit player ID in claims and winners. The name is a label only, not an authentication identity.
 - Tickets are tied to the browser session cookie plus the client IP. Clearing cookies or using a different browser creates a new player with new tickets.
 
 ## Local development

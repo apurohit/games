@@ -86,6 +86,7 @@ pub fn ensure_player<'a>(
         }
         let player = Player {
             id,
+            name: None,
             ip: ip.to_string(),
             created_at: now_ms(),
             tickets: (0..tickets_per_player).map(|_| generate_ticket()).collect(),

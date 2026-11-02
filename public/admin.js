@@ -37,6 +37,12 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[ch]));
 
+  function playerLabel(name, id) {
+    return name
+      ? `<strong>${esc(name)}</strong> <span class="muted">#${esc(id)}</span>`
+      : `<strong>${esc(id)}</strong>`;
+  }
+
   async function api(path, options = {}) {
     const response = await fetch(path, {
       headers: { 'content-type': 'application/json' },
@@ -147,7 +153,7 @@
         ? '<span class="badge">First caller</span>'
         : '';
       const reason = claim.reason ? `<span class="muted">${esc(claim.reason)}</span>` : '';
-      return `<div class="claim-row"><span class="muted">${fmtTime(claim.at)}</span><strong>${esc(claim.playerId)}</strong><span>${esc(LABELS[claim.category] || claim.category)}</span><span class="status ${claim.status}">${claim.status}</span>${badge}${reason}${action}</div>`;
+      return `<div class="claim-row"><span class="muted">${fmtTime(claim.at)}</span>${playerLabel(claim.playerName, claim.playerId)}<span>${esc(LABELS[claim.category] || claim.category)}</span><span class="status ${claim.status}">${claim.status}</span>${badge}${reason}${action}</div>`;
     }).join('');
   }
 
@@ -159,7 +165,7 @@
       if (!winner) {
         return `<li>${esc(LABELS[category.key])}${suffix}: <span class="muted">—</span></li>`;
       }
-      return `<li>${esc(LABELS[category.key])}${suffix}: <strong>${esc(winner.playerId)}</strong> <span class="muted">${esc(winner.claimId)} · ${fmtTime(winner.at)}</span></li>`;
+      return `<li>${esc(LABELS[category.key])}${suffix}: ${playerLabel(winner.playerName, winner.playerId)} <span class="muted">${esc(winner.claimId)} · ${fmtTime(winner.at)}</span></li>`;
     }).join('');
   }
 
