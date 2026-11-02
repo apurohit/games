@@ -6,15 +6,14 @@ A small self-hosted bingo caller: one admin draws numbers, players get a 5x5 tic
 
 ```sh
 cp .env.example .env
-# edit .env and set ADMIN_PASSWORD and PLAYER_PASSWORD
+# edit .env and set ADMIN_PASSWORD
 docker compose up --build -d
 ```
 
 - Players: <http://localhost:3000>
 - Admin: <http://localhost:3000/admin>
-- Reset to a new game: <http://localhost:3000/admin/reset> (admin login required)
 
-Game state is written to `/data/state.json` under the host directory `./data` (bind-mounted to `/data` in the container), so restarts resume the same game. Finished and reset games are archived under `/data/games/` and listed under **Past games** in the admin UI. A game is finished once every enabled prize category has a confirmed winner; call next is then blocked until reset.
+Game state is written to `/data/state.json` under the host directory `./data` (bind-mounted to `/data` in the container), so restarts resume the open games. Finished and closed games are archived under `/data/games/` and listed under **Past games** in the admin UI. A game is finished once every enabled prize category has a confirmed winner; call next is then blocked until the game is closed.
 
 The host directory must be writable by uid 1000 (the container's `bingo` user); create it with `mkdir -p ./data` before the first start.
 
@@ -23,10 +22,9 @@ The host directory must be writable by uid 1000 (the container's `bingo` user); 
 | Variable | Default | Meaning |
 |---|---|---|
 | `ADMIN_PASSWORD` | required | Admin UI password. |
-| `PLAYER_PASSWORD` | required | Shared password players use to view their tickets. |
 | `SESSION_SECRET` | generated | Optional cookie-signing secret. If unset, one is generated and stored next to the game state. |
-| `TICKETS_PER_PLAYER` | `1` | Tickets issued per player (1-6), applied to new players and on reset. |
-| `CATEGORIES` | rows, columns, full house | Comma-separated prize categories to enable. See below. |
+| `TICKETS_PER_PLAYER` | `1` | Tickets issued per player (1-6) when they join a game. |
+| `CATEGORIES` | rows, columns, full house | Default comma-separated prize categories for newly created games. See below. |
 | `PORT` | `3000` | HTTP port. |
 | `DATA_DIR` | `data` | Directory for `state.json` and the `games/` archive (Docker image sets `/data`). |
 | `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy so `X-Forwarded-For` is used for the player's IP. |
@@ -51,13 +49,13 @@ For example, the default set:
 CATEGORIES=row1,row2,row3,row4,row5,col1,col2,col3,col4,col5,fullhouse
 ```
 
-The admin page can toggle categories before the game starts; they are locked once it has begun. Those choices are saved with the game state, and a `CATEGORIES` value in the environment overrides the saved settings on every start.
+The admin page can toggle categories for a game while it is still in the lobby; they are locked once it has begun. Those choices are saved with the game. A `CATEGORIES` value in the environment only supplies the default set for newly created games; it never changes games that already exist.
 
 ## Production deployment
 
 The public site is <https://bingo.localhost:5151>. Caddy on the edge terminates TLS and forwards plain HTTP to this instance on its internal port; the app itself never sees the public port and builds no absolute URLs, so no hostname configuration is needed. The URL only affects cookies and client-IP handling.
 
-Copy `.env.production.example` to `.env` on the server and fill in the passwords. It sets:
+Copy `.env.production.example` to `.env` on the server and fill in the admin password. It sets:
 
 ```sh
 TRUST_PROXY=true   # take the player IP from X-Forwarded-For instead of Caddy's address
@@ -68,8 +66,12 @@ Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app be
 
 ## Game rules
 
-- A game starts in a lobby. The admin picks the prize categories and presses Start Game; until then players see "Awaiting new game…" and calls, daubs and claims are rejected.
-- Before starting, the admin can force-logout individual players from **Active players**, or choose **Log out all players** when resetting. A logged-out browser must enter the player password again and rejoins as a new player; players are kept on reset unless this option is selected.
+- The admin creates each game in the **Games** panel with its own password. Creating a game opens a lobby; players who enter that password get a ticket and see "Awaiting new game…" until the admin picks its prize categories and presses Start Game.
+- Several games can be in progress at once. Each game has its own players, tickets, calls, claims and winners, and the admin selects which game to control from **Games**.
+- Before starting a game, the admin can force-logout individual players from **Active players**, or choose **Log out all players**. A logged-out browser must enter the game password again and rejoins as a new player.
+- A password identifies exactly one open game, so it must be unique among open games. The admin can change a game's password while it is open; this only affects future logins.
+- A browser session belongs to one game at a time: joining a different game replaces the previous login. Use another browser or device to play two rooms.
+- Closing a game removes it from the dashboard. A started game is archived first; new logins to a finished game are rejected.
 - Numbers are drawn from 1-75. Columns are B (1-15), I (16-30), N (31-45), G (46-60), O (61-75). The center square is FREE.
 - Prizes: each row, each column, both diagonals, Full House, and Quick 5 / Jaldi 5 (any five marked). The enabled set is configurable (see above). Each enabled prize has one winner, and the game finishes when all are won.
 - Players daub called numbers on their own ticket and claim a prize. The admin sees claims in order and marks the first caller.
@@ -79,14 +81,14 @@ Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app be
 
 ## Past games
 
-Every game has a unique ID (`G-<started-at-ms>-<suffix>`). When a game finishes, or when the admin resets a started game, a snapshot is written to `<DATA_DIR>/games/<game-id>.json` containing the enabled categories, called numbers, players, claims and winners. Admin → **Past games** lists the archives newest first with the winners, players and game times.
+Every game has a unique ID (`G-<started-at-ms>-<suffix>`). When a game finishes, or when the admin closes a started game, a snapshot is written to `<DATA_DIR>/games/<game-id>.json` containing the enabled categories, called numbers, players, claims and winners. Admin → **Past games** lists the archives newest first with the winners, players and game times.
 
 Archives are plain JSON, so they can be backed up or kept alongside `state.json`. The admin link is at `/admin/past-games`.
 
 ## Local development
 
 ```sh
-PLAYER_PASSWORD=pp ADMIN_PASSWORD=aa DATA_DIR=./data cargo run
+ADMIN_PASSWORD=aa DATA_DIR=./data cargo run
 ```
 
 Then open <http://localhost:3000> and <http://localhost:3000/admin>.
