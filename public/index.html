@@ -21,12 +21,21 @@
 
     <section id="game-view" hidden>
       <header class="topbar card">
-        <div>Player <strong id="player-id">—</strong></div>
+        <div class="player">
+          <div class="label">Player</div>
+          <strong id="player-id" class="player-name">—</strong>
+        </div>
         <div class="muted">Game <span id="game-number">—</span></div>
         <button id="logout" class="ghost" type="button">Leave</button>
       </header>
 
-      <div id="game-banner" class="banner" hidden></div>
+      <section id="tickets" class="tickets"></section>
+
+      <section class="card">
+        <h2>Claim a prize</h2>
+        <div id="claim-buttons" class="claim-buttons"></div>
+        <ul id="my-claims" class="claims-list"></ul>
+      </section>
 
       <section class="card call-panel">
         <div class="label">Last call</div>
@@ -40,17 +49,11 @@
       </section>
 
       <section class="card">
-        <h2>Claim a prize</h2>
-        <div id="claim-buttons" class="claim-buttons"></div>
-        <ul id="my-claims" class="claims-list"></ul>
-      </section>
-
-      <section class="card">
         <h2>Winners</h2>
         <ul id="winners" class="winners-list"></ul>
       </section>
 
-      <section id="tickets" class="tickets"></section>
+      <div id="game-banner" class="banner" hidden></div>
     </section>
 
     <div id="toast" class="toast" hidden></div>
