@@ -225,9 +225,11 @@
       .filter((category) => state.settings.categories[category.key] && state.winners[category.key])
       .map((category) => {
         const winner = state.winners[category.key];
-        return `${LABELS[category.key]}: ${winner.playerName || winner.playerId}`;
+        return `<li>${esc(LABELS[category.key])}: ${esc(winner.playerName || winner.playerId)}</li>`;
       });
-    banner.textContent = parts.length ? `Game over — ${parts.join(', ')}` : 'Game over';
+    banner.innerHTML = parts.length
+      ? `<strong>Game over</strong><ul class="banner-list">${parts.join('')}</ul>`
+      : 'Game over';
     banner.hidden = false;
   }
 
