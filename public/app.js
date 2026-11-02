@@ -30,6 +30,7 @@
   let state = null;
   let pollTimer = null;
   let toastTimer = null;
+  let hintsEnabled = false;
 
   const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -129,14 +130,15 @@
           const number = ticket.grid[r][c];
           let className = 'idle';
           let text = number === null ? 'FREE' : String(number);
-          let disabled = true;
+          let disabled = false;
           if (number === null) {
             className = 'free';
+            disabled = true;
           } else if (ticket.daubs.some(([dr, dc]) => dr === r && dc === c)) {
             className = 'marked';
-          } else if (called.has(number)) {
-            className = 'available';
-            disabled = false;
+            disabled = true;
+          } else if (called.has(number) && hintsEnabled) {
+            className = 'hint';
           }
           cells.push(`<button type="button" class="cell ${className}" data-ticket="${esc(ticket.id)}" data-row="${r}" data-col="${c}" data-n="${number === null ? '' : number}" ${disabled ? 'disabled' : ''}>${text}</button>`);
         }
@@ -239,6 +241,10 @@
     $('game-status').className = `status-pill ${state.game.status}`;
     renderBanner();
 
+    $('hint').disabled = !state.game.started;
+    $('hint').textContent = hintsEnabled ? 'Hide hints' : 'Hint';
+    $('hint').setAttribute('aria-pressed', String(hintsEnabled));
+
     $('waiting').hidden = state.game.started;
     $('game-content').hidden = !state.game.started;
     if (!state.game.started) return;
@@ -298,6 +304,11 @@
     }
   });
 
+  $('hint').addEventListener('click', () => {
+    hintsEnabled = !hintsEnabled;
+    if (state) render();
+  });
+
   $('logout').addEventListener('click', async () => {
     try {
       await api('/api/player/logout', { method: 'POST' });
@@ -308,8 +319,17 @@
   });
 
   $('tickets').addEventListener('click', async (event) => {
-    const button = event.target.closest('button.available');
-    if (!button || !state) return;
+    const button = event.target.closest('button.cell');
+    if (!button || button.disabled || !state) return;
+    const number = button.dataset.n ? Number(button.dataset.n) : null;
+    if (number === null || !calledSet().has(number)) {
+      button.classList.remove('denied');
+      void button.offsetWidth;
+      button.classList.add('denied');
+      setTimeout(() => button.classList.remove('denied'), 600);
+      toast(`Number ${number} has not been called yet`);
+      return;
+    }
     button.disabled = true;
     try {
       applyState(await api('/api/daub', {

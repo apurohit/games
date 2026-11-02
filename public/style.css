@@ -307,11 +307,24 @@ button.small {
   letter-spacing: 0.04em;
 }
 
-.cell.available {
+.cell:not(:disabled) { cursor: pointer; }
+
+.cell.hint {
   border: 2px solid var(--accent);
   color: var(--text);
-  cursor: pointer;
   box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.12);
+}
+
+.cell.denied {
+  animation: cell-denied 0.6s ease;
+}
+
+@keyframes cell-denied {
+  0%, 100% { border-color: var(--border); background: var(--card-soft); }
+  30% {
+    border-color: var(--danger);
+    background: rgba(239, 68, 68, 0.18);
+  }
 }
 
 .cell.marked {
@@ -321,6 +334,11 @@ button.small {
 }
 
 .cell:disabled { opacity: 1; }
+
+#hint[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 
 .ticket-id {
   margin-top: 8px;
