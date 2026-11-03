@@ -647,6 +647,16 @@
     catDirty = true;
   });
 
+  function setAllPrizeCategories(checked) {
+    for (const input of $('cat-toggles').querySelectorAll('input[type=checkbox]')) {
+      input.checked = checked;
+    }
+    catDirty = true;
+  }
+
+  $('cat-select-all').addEventListener('click', () => setAllPrizeCategories(true));
+  $('cat-deselect-all').addEventListener('click', () => setAllPrizeCategories(false));
+
   $('start-game').addEventListener('click', async () => {
     const categories = {};
     for (const category of CATEGORIES) {

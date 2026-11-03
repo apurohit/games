@@ -449,6 +449,19 @@ select {
   align-items: start;
 }
 
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.card-head h2 {
+  margin: 0;
+}
+
 .trivia-col-head {
   display: flex;
   flex-wrap: wrap;
