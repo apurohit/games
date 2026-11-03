@@ -15,17 +15,30 @@ pub fn require_kind(game: &Game, kind: GameKind) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Rows of the middle column that hold a number; row 2 is the free space.
+const MIDDLE_ROWS: [usize; 4] = [0, 1, 3, 4];
+
 pub fn generate_ticket() -> Ticket {
     let mut grid = [[None; 5]; 5];
     let ranges = [(1u8, 15u8), (16, 30), (31, 45), (46, 60), (61, 75)];
     let mut rng = rand::rng();
 
     for (c, (lo, hi)) in ranges.iter().copied().enumerate() {
+        // The middle column fills four cells, not five. Dealing it five and dropping
+        // the middle value would throw away the median of the draw and bias the
+        // column towards its lowest and highest numbers.
+        let free_center = c == 2;
         let mut pool: Vec<u8> = (lo..=hi).collect();
         pool.shuffle(&mut rng);
-        let mut numbers: Vec<u8> = pool.into_iter().take(5).collect();
+        let dealt = if free_center { MIDDLE_ROWS.len() } else { 5 };
+        let mut numbers: Vec<u8> = pool.into_iter().take(dealt).collect();
         numbers.sort_unstable();
-        for (r, number) in numbers.into_iter().enumerate() {
+        for (index, number) in numbers.into_iter().enumerate() {
+            let r = if free_center {
+                MIDDLE_ROWS[index]
+            } else {
+                index
+            };
             grid[r][c] = Some(number);
         }
     }
@@ -608,6 +621,46 @@ mod tests {
                 assert!(n > previous, "column {c} not sorted");
                 previous = n;
             }
+        }
+    }
+
+    #[test]
+    fn ticket_numbers_are_uniform_in_every_column() {
+        const TICKETS: usize = 4000;
+
+        let mut counts = [0usize; 76];
+        for _ in 0..TICKETS {
+            let ticket = generate_ticket();
+            assert!(ticket.grid[2][2].is_none(), "center is the free space");
+            let mut filled = 0;
+            for (r, row) in ticket.grid.iter().enumerate() {
+                for (c, cell) in row.iter().enumerate() {
+                    if r == 2 && c == 2 {
+                        continue;
+                    }
+                    let n = cell.expect("every other cell holds a number") as usize;
+                    counts[n] += 1;
+                    filled += 1;
+                }
+            }
+            assert_eq!(filled, 24, "a card has 24 numbers");
+        }
+
+        // Every column deals five of its fifteen numbers, except the middle one, which
+        // deals four because the center is free.
+        for (n, count) in counts.iter().enumerate().skip(1) {
+            let expected = if (n - 1) / 15 == 2 {
+                TICKETS * 4 / 15
+            } else {
+                TICKETS * 5 / 15
+            };
+            let count = *count;
+            // A biased middle column puts about 1.25x the expected count on its ends;
+            // this window is 1.5x wide, so it fails for bias but not for sampling noise.
+            assert!(
+                count > expected * 3 / 4 && count < expected * 5 / 4,
+                "number {n} drawn {count} times, expected about {expected}"
+            );
         }
     }
 
