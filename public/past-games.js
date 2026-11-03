@@ -2,23 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const CATEGORIES = [
-    { key: 'jaldi5', label: 'Quick 5 (Jaldi 5)' },
-    { key: 'row1', label: 'Row 1' },
-    { key: 'row2', label: 'Row 2' },
-    { key: 'row3', label: 'Row 3' },
-    { key: 'row4', label: 'Row 4' },
-    { key: 'row5', label: 'Row 5' },
-    { key: 'col1', label: 'Column B' },
-    { key: 'col2', label: 'Column I' },
-    { key: 'col3', label: 'Column N' },
-    { key: 'col4', label: 'Column G' },
-    { key: 'col5', label: 'Column O' },
-    { key: 'diagdown', label: 'Diagonal ↘' },
-    { key: 'diagup', label: 'Diagonal ↗' },
-    { key: 'fullhouse', label: 'Full House' },
-  ];
-  const LABELS = Object.fromEntries(CATEGORIES.map((category) => [category.key, category.label]));
+  let LABELS = {};
 
   const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -70,7 +54,7 @@
     const winners = Object.entries(game.winners);
     const winnerRows = winners.length
       ? winners.map(([key, winner]) => (
-        `<li>${esc(LABELS[key] || key)}: ${playerLabel(winner.playerName, winner.playerId)} <span class="muted">${fmtTime(winner.at)}</span></li>`
+        `<li>${esc(LABELS[key] || key)}: ${playerLabel(winner.playerName, winner.playerId)} <span class="muted">${fmtTime(winner.at)}${winner.responseMs == null ? '' : ` · ${elapsedLabel(winner.responseMs)} response`}</span></li>`
       )).join('')
       : '<li class="muted">No winners.</li>';
     const players = game.players.length
@@ -101,6 +85,13 @@
     </article>`;
   }
 
+  async function loadMeta() {
+    const response = await fetch('/api/meta');
+    if (!response.ok) throw new Error('Could not load category metadata');
+    const meta = await response.json();
+    LABELS = Object.fromEntries(meta.categories.map(({ key, label }) => [key, label]));
+  }
+
   async function load() {
     const response = await fetch('/api/admin/past-games');
     if (response.status === 401) {
@@ -117,5 +108,13 @@
     $('games').innerHTML = games.map(renderGame).join('');
   }
 
-  load();
+  (async () => {
+    try {
+      await loadMeta();
+      await load();
+    } catch (error) {
+      $('empty').textContent = error.message;
+      $('empty').hidden = false;
+    }
+  })();
 })();

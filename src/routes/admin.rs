@@ -1,0 +1,572 @@
+use super::views::*;
+use super::*;
+
+pub(super) async fn admin_login(
+    AxumState(app): AxumState<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<LoginBody>,
+) -> Response {
+    let ip = auth::client_ip(&headers, addr, app.config.trust_proxy);
+    let attempts_key = format!("admin:{ip}");
+    if let Err(retry_after) = app.login_limiter.check(&attempts_key) {
+        return auth::too_many_attempts(retry_after);
+    }
+    if !auth::password_matches(&body.password, &app.config.admin_password) {
+        return ApiError::new(StatusCode::UNAUTHORIZED, "Wrong password").into_response();
+    }
+    app.login_limiter.clear(&attempts_key);
+    let token = auth::issue_token(&app.config.session_secret, "admin", "", 43_200_000);
+    let mut response = Json(json!({ "ok": true })).into_response();
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        auth::cookie_header("bingo_admin", &token, 43_200, app.config.cookie_secure),
+    );
+    response
+}
+
+pub(super) async fn admin_logout(AxumState(app): AxumState<Arc<AppState>>) -> Response {
+    let mut response = Json(json!({ "ok": true })).into_response();
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        auth::cookie_header("bingo_admin", "", 0, app.config.cookie_secure),
+    );
+    response
+}
+
+#[derive(Deserialize)]
+pub(super) struct AdminStateQuery {
+    #[serde(default)]
+    game: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PasswordBody {
+    password: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct CreateGameBody {
+    password: String,
+    #[serde(default)]
+    kind: GameKind,
+}
+
+pub(super) async fn admin_state(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<AdminStateQuery>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        let selected_id = query
+            .game
+            .as_deref()
+            .filter(|id| state.games.iter().any(|game| game.id == *id))
+            .map(str::to_string)
+            .or_else(|| {
+                state
+                    .games
+                    .iter()
+                    .max_by_key(|game| (game.started_at, game.number))
+                    .map(|game| game.id.clone())
+            })
+            .unwrap_or_default();
+        let ticked = !selected_id.is_empty() && tick_game(&mut state, &selected_id);
+        let response = Json(build_admin_state(
+            &state,
+            Some(&selected_id),
+            &app.bank.categories,
+        ));
+        let write = ticked.then(|| queue_write(&app, &state));
+        (response, write)
+    };
+    if let Some(receiver) = write {
+        await_write(receiver).await?;
+    }
+    Ok(response)
+}
+
+pub(super) async fn admin_create_game(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<CreateGameBody>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    if body.kind == GameKind::Trivia && app.bank.questions.is_empty() {
+        return Err(ApiError::bad("No trivia questions are configured"));
+    }
+    let categories = app.config.categories.clone().unwrap_or_default();
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        let (game_id, number) = {
+            let game = game::create_game(&mut state, &body.password, body.kind, categories)?;
+            if body.kind == GameKind::Trivia {
+                game.trivia.config = TriviaConfig {
+                    categories: app.bank.categories.clone(),
+                    difficulties: TRIVIA_DIFFICULTIES.to_vec(),
+                    question_count: app.bank.questions.len().min(10) as u8,
+                    timed: false,
+                    seconds: 15,
+                };
+            }
+            (game.id.clone(), game.number)
+        };
+        tracing::info!(game = %game_id, number, "game created");
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_set_password(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+    Json(body): Json<PasswordBody>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        game::set_game_password(&mut state, &game_id, &body.password)?;
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_close_game(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        {
+            let game = state
+                .games
+                .iter()
+                .find(|game| game.id == game_id)
+                .ok_or_else(|| ApiError::not_found("Game not found"))?;
+            if game.started {
+                store::archive_game(game, &game.categories, &app.config.data_dir).map_err(
+                    |err| {
+                        tracing::error!(game = %game.id, error = %err, "could not archive game");
+                        ApiError::server("Could not archive game")
+                    },
+                )?;
+            }
+        }
+        let removed = game::take_game(&mut state, &game_id)?;
+        tracing::info!(game = %removed.id, number = removed.number, "game closed");
+        let response = Json(build_admin_state(&state, None, &app.bank.categories));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_start(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        let number = match game::game_kind(&state, &game_id)? {
+            GameKind::Bingo => {
+                let game = game::get_game_mut(&mut state, &game_id)?;
+                game::start_game(game)?;
+                game.number
+            }
+            GameKind::Trivia => trivia::start_game(
+                &mut state,
+                &game_id,
+                &app.bank,
+                trivia::day_of(now_ms(), app.config.trivia_day_offset),
+            )?,
+        };
+        tracing::info!(game = %game_id, number, "game started");
+        if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+            if game.kind == GameKind::Trivia {
+                log_trivia_question_started(game);
+            }
+        }
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_call(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        let call = {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            game::require_kind(game, GameKind::Bingo)?;
+            game::call_next(game)?
+        };
+        tracing::info!(letter = %letter(call.n), number = call.n, "number called");
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_undo_call(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        let reactivated = {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            game::require_kind(game, GameKind::Bingo)?;
+            let was_finished = game.status == Status::Finished;
+            game::undo_last_call(game)?;
+            was_finished && game.status == Status::Active
+        };
+        if reactivated {
+            game::clear_password_on_reactivate(&mut state, &game_id);
+        }
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_confirm_winner(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((game_id, claim_id)): Path<(String, String)>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        let (finished, number) = {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            game::require_kind(game, GameKind::Bingo)?;
+            game::confirm_winner(game, &claim_id)?;
+            (game.status == Status::Finished, game.number)
+        };
+        if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+            if let Some(claim) = game.claims.iter().find(|claim| claim.id == claim_id) {
+                let name =
+                    player_name(game, &claim.player_id).unwrap_or_else(|| claim.player_id.clone());
+                tracing::info!(
+                    game = %game.id,
+                    player = %claim.player_id,
+                    name = %name,
+                    category = %claim.category.label(),
+                    "claim approved"
+                );
+            }
+        }
+        if finished {
+            if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+                if let Err(err) = store::archive_game(game, &game.categories, &app.config.data_dir)
+                {
+                    tracing::error!(game = %game.id, error = %err, "could not archive finished game");
+                }
+            }
+            tracing::info!(game = %game_id, number, "game finished");
+        }
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_clear_winner(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((game_id, category)): Path<(String, String)>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let category =
+        Category::from_key(&category).ok_or_else(|| ApiError::bad("Unknown category"))?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        let reactivated = {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            game::require_kind(game, GameKind::Bingo)?;
+            let was_finished = game.status == Status::Finished;
+            game::clear_winner(game, category)?;
+            was_finished && game.status == Status::Active
+        };
+        if reactivated {
+            game::clear_password_on_reactivate(&mut state, &game_id);
+        }
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_categories(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+    Json(categories): Json<Categories>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            game::require_kind(game, GameKind::Bingo)?;
+            game::set_categories(game, categories)?;
+        }
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+pub(super) struct TriviaConfigBody {
+    categories: Vec<String>,
+    difficulties: Vec<TriviaDifficulty>,
+    #[serde(rename = "questionCount")]
+    question_count: u8,
+    timed: bool,
+    seconds: u8,
+}
+
+pub(super) async fn admin_trivia_config(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+    Json(body): Json<TriviaConfigBody>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            trivia::set_config(
+                game,
+                TriviaConfig {
+                    categories: body.categories,
+                    difficulties: body.difficulties,
+                    question_count: body.question_count,
+                    timed: body.timed,
+                    seconds: body.seconds,
+                },
+                &app.bank,
+            )?;
+        }
+        if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+            tracing::info!(
+                game = %game.id,
+                number = game.number,
+                questions = game.trivia.config.question_count,
+                timing = %trivia_timing(game),
+                "trivia configuration saved"
+            );
+        }
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_reveal(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        let revealed_now = {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            let was_answering = game.trivia.phase == TriviaPhase::Answering;
+            let timed_out = tick_trivia(game);
+            trivia::reveal(game)?;
+            was_answering && !timed_out
+        };
+        if revealed_now {
+            if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+                log_trivia_question_revealed(game);
+            }
+        }
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_next_question(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        let (finished, number) = {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            tick_trivia(game);
+            let finished = trivia::next_question(game)?;
+            (finished, game.number)
+        };
+        if finished {
+            if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+                if let Err(err) = store::archive_game(game, &game.categories, &app.config.data_dir)
+                {
+                    tracing::error!(game = %game.id, error = %err, "could not archive finished game");
+                }
+            }
+            tracing::info!(game = %game_id, number, "game finished");
+        } else if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+            log_trivia_question_started(game);
+        }
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_past_games(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<PastGameView>>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let mut archives = store::load_archives(&app.config.data_dir).map_err(|err| {
+        tracing::error!(error = %err, "could not read game archives");
+        ApiError::server("Could not read past games")
+    })?;
+    archives.sort_by(|a, b| {
+        b.game
+            .started_at
+            .cmp(&a.game.started_at)
+            .then(b.game.number.cmp(&a.game.number))
+    });
+    Ok(Json(archives.iter().map(past_game_view).collect()))
+}
+
+pub(super) async fn admin_logout_player(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((game_id, player_id)): Path<(String, String)>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            game::logout_player(game, &player_id)?;
+        }
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_logout_all_players(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            game::logout_all_players(game)?;
+        }
+        let response = Json(build_admin_state(
+            &state,
+            Some(&game_id),
+            &app.bank.categories,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}

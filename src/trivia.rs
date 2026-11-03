@@ -74,15 +74,11 @@ fn parse(json: &str) -> Result<QuestionBank, String> {
 pub fn load(data_dir: &Path) -> Result<QuestionBank, String> {
     let path = data_dir.join("trivia.json");
     if path.exists() {
-        match fs::read_to_string(&path)
-            .map_err(|err| err.to_string())
-            .and_then(|json| parse(&json))
-        {
-            Ok(bank) => return Ok(bank),
-            Err(err) => eprintln!("trivia bank: {err}; using bundled seed"),
-        }
+        let json = fs::read_to_string(&path)
+            .map_err(|err| format!("could not read {}: {err}", path.display()))?;
+        return parse(&json).map_err(|err| format!("invalid {}: {err}", path.display()));
     }
-    parse(assets::TRIVIA_SEED_JSON)
+    parse(assets::TRIVIA_SEED_JSON).map_err(|err| format!("bundled trivia seed: {err}"))
 }
 
 pub fn validate_config(config: &TriviaConfig, bank: &QuestionBank) -> Result<(), String> {
@@ -100,7 +96,7 @@ pub fn validate_config(config: &TriviaConfig, bank: &QuestionBank) -> Result<(),
     if config.question_count == 0 || config.question_count > 50 {
         return Err("Question count must be between 1 and 50".to_string());
     }
-    if config.seconds < 3 || config.seconds > 120 {
+    if config.timed && !(3..=120).contains(&config.seconds) {
         return Err("Timer must be between 3 and 120 seconds".to_string());
     }
     let available = bank
@@ -432,6 +428,22 @@ mod tests {
     }
 
     #[test]
+    fn malformed_custom_bank_is_an_error_but_missing_bank_uses_the_seed() {
+        let dir =
+            std::env::temp_dir().join(format!("bingo-trivia-load-{}", crate::model::random_hex(8)));
+        fs::create_dir_all(&dir).unwrap();
+
+        let bank = load(&dir).expect("missing custom bank falls back to the bundled seed");
+        assert!(!bank.questions.is_empty());
+
+        fs::write(dir.join("trivia.json"), r#"{"questions":["broken"]}"#).unwrap();
+        let err = load(&dir).expect_err("malformed custom bank must fail startup");
+        assert!(err.contains("trivia.json"), "{err}");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn parse_rejects_malformed() {
         let missing_difficulty = r#"{"questions":[{"id":"a","category":"C","prompt":"P","choices":["1","2","3","4"],"answer":0}]}"#;
         assert!(parse(missing_difficulty).is_err());
@@ -446,6 +458,21 @@ mod tests {
 
         let bad_answer = r#"{"questions":[{"id":"a","category":"C","difficulty":"easy","prompt":"P","choices":["1","2","3","4"],"answer":4}]}"#;
         assert!(parse(bad_answer).is_err());
+    }
+
+    #[test]
+    fn untimed_config_does_not_validate_the_seconds_value() {
+        let bank = small_bank(2);
+        let mut config = TriviaConfig {
+            categories: vec!["Science".to_string()],
+            difficulties: TRIVIA_DIFFICULTIES.to_vec(),
+            question_count: 1,
+            timed: false,
+            seconds: 0,
+        };
+        assert!(validate_config(&config, &bank).is_ok());
+        config.timed = true;
+        assert!(validate_config(&config, &bank).is_err());
     }
 
     #[test]

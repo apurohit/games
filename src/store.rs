@@ -3,6 +3,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::model::{now_ms, Categories, Game, GameArchive, State, TriviaUsage, CATEGORY_SCHEMA};
 
@@ -24,6 +25,20 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
         builder.mode(PRIVATE_DIR_MODE);
     }
     builder.create(path)
+}
+
+/// Make a rename durable by syncing the directory entry on Unix. Other
+/// platforms have no directory handle to sync here.
+fn sync_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        File::open(path)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
 }
 
 fn create_private_file(path: &Path) -> io::Result<File> {
@@ -73,7 +88,12 @@ pub fn harden_permissions(data_dir: &Path) {
                 continue;
             }
             if let Err(err) = fs::set_permissions(&path, fs::Permissions::from_mode(mode)) {
-                eprintln!("could not set mode {mode:o} on {}: {err}", path.display());
+                tracing::warn!(
+                    path = %path.display(),
+                    mode = mode,
+                    error = %err,
+                    "could not tighten file mode"
+                );
             }
         }
     }
@@ -82,7 +102,7 @@ pub fn harden_permissions(data_dir: &Path) {
 }
 
 /// On-disk shape, including the single-game fields used before multi-game rooms.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawState {
     secret: String,
@@ -92,20 +112,6 @@ struct RawState {
     games: Vec<Game>,
     game: Option<Game>,
     categories: Option<Categories>,
-}
-
-impl Default for RawState {
-    fn default() -> Self {
-        RawState {
-            secret: String::new(),
-            category_schema: 0,
-            next_game_number: 0,
-            trivia_usage: TriviaUsage::default(),
-            games: Vec::new(),
-            game: None,
-            categories: None,
-        }
-    }
 }
 
 fn migrate(raw: RawState) -> State {
@@ -140,25 +146,27 @@ fn migrate(raw: RawState) -> State {
     }
 }
 
-pub fn load(data_dir: &Path) -> State {
+pub fn load(data_dir: &Path) -> io::Result<State> {
     let path = data_dir.join("state.json");
     match fs::read(&path) {
         Ok(bytes) => match serde_json::from_slice::<RawState>(&bytes) {
-            Ok(raw) => migrate(raw),
+            Ok(raw) => Ok(migrate(raw)),
             Err(err) => {
-                eprintln!("could not parse {}: {err}", path.display());
+                tracing::error!(path = %path.display(), error = %err, "could not parse state");
                 let backup = data_dir.join(format!("state.json.corrupt-{}", now_ms()));
                 if let Err(rename_err) = fs::rename(&path, &backup) {
-                    eprintln!("could not move corrupt state aside: {rename_err}");
+                    tracing::error!(
+                        path = %path.display(),
+                        backup = %backup.display(),
+                        error = %rename_err,
+                        "could not move corrupt state aside"
+                    );
                 }
-                State::new()
+                Ok(State::new())
             }
         },
-        Err(err) if err.kind() == io::ErrorKind::NotFound => State::new(),
-        Err(err) => {
-            eprintln!("could not read {}: {err}", path.display());
-            State::new()
-        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(State::new()),
+        Err(err) => Err(err),
     }
 }
 
@@ -172,7 +180,59 @@ pub fn save(state: &State, data_dir: &Path) -> io::Result<()> {
         file.write_all(&bytes)?;
         file.sync_all()?;
     }
-    fs::rename(&tmp, data_dir.join("state.json"))
+    fs::rename(&tmp, data_dir.join("state.json"))?;
+    sync_dir(data_dir)
+}
+
+struct WriteJob {
+    state: State,
+    ack: oneshot::Sender<io::Result<()>>,
+}
+
+/// One background writer for `state.json`.
+///
+/// Handlers clone the state while they still hold the state mutex and enqueue the
+/// snapshot; the queue preserves that order. The write itself runs on the blocking
+/// pool, so no async worker and no state lock waits on disk.
+pub struct WriteQueue {
+    tx: mpsc::UnboundedSender<WriteJob>,
+}
+
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<WriteQueue>();
+    assert_send_sync::<oneshot::Receiver<std::io::Result<()>>>();
+};
+
+impl WriteQueue {
+    pub fn start(data_dir: PathBuf) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<WriteJob>();
+        tokio::spawn(async move {
+            while let Some(job) = rx.recv().await {
+                let WriteJob { state, ack } = job;
+                let dir = data_dir.clone();
+                let result = tokio::task::spawn_blocking(move || save(&state, &dir))
+                    .await
+                    .unwrap_or_else(|err| Err(io::Error::other(err)));
+                let _ = ack.send(result);
+            }
+        });
+        WriteQueue { tx }
+    }
+
+    /// Queue a snapshot and return the acknowledgement future. Call this while
+    /// holding the state lock so snapshots reach the writer in mutation order.
+    pub fn enqueue(&self, state: State) -> oneshot::Receiver<io::Result<()>> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if let Err(err) = self.tx.send(WriteJob { state, ack: ack_tx }) {
+            let WriteJob { ack, .. } = err.0;
+            let _ = ack.send(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "state writer stopped",
+            )));
+        }
+        ack_rx
+    }
 }
 
 pub fn archives_dir(data_dir: &Path) -> PathBuf {
@@ -216,7 +276,8 @@ pub fn archive_game(game: &Game, categories: &Categories, data_dir: &Path) -> io
         file.write_all(&bytes)?;
         file.sync_all()?;
     }
-    fs::rename(&tmp, &path)
+    fs::rename(&tmp, &path)?;
+    sync_dir(&dir)
 }
 
 pub fn load_archives(data_dir: &Path) -> io::Result<Vec<GameArchive>> {
@@ -239,7 +300,9 @@ pub fn load_archives(data_dir: &Path) -> io::Result<Vec<GameArchive>> {
         });
         match parsed {
             Ok(archive) => archives.push(archive),
-            Err(err) => eprintln!("could not read archive {}: {err}", path.display()),
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "could not read archive");
+            }
         }
     }
     Ok(archives)
@@ -266,24 +329,29 @@ mod tests {
             player_id: "P-ABCDEF12".to_string(),
             category: Category::Row1,
             at: 1_700_000_000_001,
+            response_ms: Some(2_300),
             status: ClaimStatus::Pending,
             reason: None,
         });
-        game.winners.row1 = Some("C-12345678".to_string());
+        game.winners
+            .set(Category::Row1, Some("C-12345678".to_string()));
         state.games.push(game);
 
         save(&state, &dir).unwrap();
-        let loaded = load(&dir);
+        let loaded = load(&dir).expect("load state");
 
         assert_eq!(loaded.games.len(), 1);
         assert_eq!(loaded.games[0].id, state.games[0].id);
         assert_eq!(loaded.games[0].called.len(), 1);
         assert_eq!(loaded.games[0].called[0].n, 42);
         assert_eq!(loaded.games[0].claims.len(), 1);
-        assert_eq!(loaded.games[0].winners.row1, state.games[0].winners.row1);
         assert_eq!(
-            loaded.games[0].categories.row1,
-            state.games[0].categories.row1
+            loaded.games[0].winners.get(Category::Row1),
+            state.games[0].winners.get(Category::Row1)
+        );
+        assert_eq!(
+            loaded.games[0].categories.get(Category::Row1),
+            state.games[0].categories.get(Category::Row1)
         );
 
         fs::remove_dir_all(&dir).unwrap();
@@ -308,12 +376,12 @@ mod tests {
         });
         fs::write(dir.join("state.json"), legacy.to_string()).unwrap();
 
-        let state = load(&dir);
+        let state = load(&dir).expect("load state");
         assert_eq!(state.games.len(), 1);
         assert_eq!(state.games[0].number, 4);
         assert_eq!(state.games[0].id, "G-1");
         assert!(state.games[0].password_hash.is_empty());
-        assert!(state.games[0].categories.jaldi5);
+        assert!(state.games[0].categories.get(Category::Jaldi5));
         assert_eq!(state.games[0].kind, GameKind::Bingo);
         assert_eq!(state.next_game_number, 5);
         assert_eq!(state.category_schema, CATEGORY_SCHEMA);
@@ -346,12 +414,15 @@ mod tests {
         });
         fs::write(dir.join("state.json"), legacy.to_string()).unwrap();
 
-        let state = load(&dir);
+        let state = load(&dir).expect("load state");
         assert!(
-            !state.games[0].categories.jaldi5,
+            !state.games[0].categories.get(Category::Jaldi5),
             "old schema resets categories"
         );
-        assert!(state.games[0].categories.row1, "default categories apply");
+        assert!(
+            state.games[0].categories.get(Category::Row1),
+            "default categories apply"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -385,7 +456,7 @@ mod tests {
         state.games[0].trivia.phase = crate::model::TriviaPhase::Revealed;
 
         save(&state, &dir).unwrap();
-        let loaded = load(&dir);
+        let loaded = load(&dir).expect("load state");
         assert_eq!(loaded.games[0].kind, GameKind::Trivia);
         assert_eq!(loaded.games[0].trivia.questions.len(), 1);
         assert_eq!(
@@ -419,7 +490,10 @@ mod tests {
         assert_eq!(archives[0].game.id, "G-1700000000000-abcd");
         assert_eq!(archives[0].game.status, crate::model::Status::Finished);
         assert_eq!(archives[0].game.called.len(), 1);
-        assert_eq!(archives[0].categories.row1, state.games[0].categories.row1);
+        assert_eq!(
+            archives[0].categories.get(Category::Row1),
+            state.games[0].categories.get(Category::Row1)
+        );
         assert!(
             archives[0].game.password_hash.is_empty(),
             "archives must not contain password hashes"
@@ -437,7 +511,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("state.json"), r#"{"secret":"s","games":[]}"#).unwrap();
 
-        let state = load(&dir);
+        let state = load(&dir).expect("load state");
 
         assert_eq!(state.secret, "s");
         assert!(state.games.is_empty());
@@ -491,6 +565,49 @@ mod tests {
             0o600
         );
 
+        fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[test]
+    fn missing_state_starts_empty_but_unreadable_state_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("bingo-load-test-{}", random_hex(8)));
+        fs::create_dir_all(&dir).unwrap();
+
+        let state = load(&dir).expect("missing state loads empty");
+        assert!(state.games.is_empty());
+
+        fs::create_dir(dir.join("state.json")).unwrap();
+        assert!(
+            load(&dir).is_err(),
+            "a non-NotFound read error must not become an empty state"
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn write_queue_flushes_snapshots_in_order() {
+        let parent = std::env::temp_dir().join(format!("bingo-writer-test-{}", random_hex(8)));
+        fs::create_dir_all(&parent).unwrap();
+        let dir = parent.join("data");
+        let queue = WriteQueue::start(dir.clone());
+
+        let mut first = State::new();
+        first.next_game_number = 10;
+        let mut second = State::new();
+        second.next_game_number = 11;
+        queue
+            .enqueue(first)
+            .await
+            .expect("writer ack")
+            .expect("first save");
+        queue
+            .enqueue(second)
+            .await
+            .expect("writer ack")
+            .expect("second save");
+
+        assert_eq!(load(&dir).expect("load state").next_game_number, 11);
         fs::remove_dir_all(&parent).unwrap();
     }
 }

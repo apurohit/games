@@ -2,30 +2,15 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const CATEGORIES = [
-    { key: 'jaldi5', label: 'Quick 5 (Jaldi 5)' },
-    { key: 'row1', label: 'Row 1' },
-    { key: 'row2', label: 'Row 2' },
-    { key: 'row3', label: 'Row 3' },
-    { key: 'row4', label: 'Row 4' },
-    { key: 'row5', label: 'Row 5' },
-    { key: 'col1', label: 'Column B' },
-    { key: 'col2', label: 'Column I' },
-    { key: 'col3', label: 'Column N' },
-    { key: 'col4', label: 'Column G' },
-    { key: 'col5', label: 'Column O' },
-    { key: 'diagdown', label: 'Diagonal ↘' },
-    { key: 'diagup', label: 'Diagonal ↗' },
-    { key: 'fullhouse', label: 'Full House' },
-  ];
-  const GROUPS = [
-    { letter: 'B', lo: 1 },
-    { letter: 'I', lo: 16 },
-    { letter: 'N', lo: 31 },
-    { letter: 'G', lo: 46 },
-    { letter: 'O', lo: 61 },
-  ];
-  const LABELS = Object.fromEntries(CATEGORIES.map((category) => [category.key, category.label]));
+  const setText = (element, value) => {
+    if (element.textContent !== value) element.textContent = value;
+  };
+  const setHtml = (element, value) => {
+    if (element.innerHTML !== value) element.innerHTML = value;
+  };
+  let CATEGORIES = [];
+  let GROUPS = [];
+  let LABELS = {};
 
   let state = null;
   let selectedId = null;
@@ -38,6 +23,7 @@
   let triviaTogglesKey = '';
   let triviaTimer = null;
   let audioEnabled = false;
+  let passwordGameId = null;
   try {
     selectedId = localStorage.getItem('bingo.selectedGame');
   } catch (_) {
@@ -78,12 +64,29 @@
     return data;
   }
 
+  async function loadMeta() {
+    const meta = await api('/api/meta');
+    CATEGORIES = meta.categories.map(({ key, label }) => ({ key, label }));
+    GROUPS = meta.columns.map(({ letter, lo }) => ({ letter, lo }));
+    LABELS = Object.fromEntries(CATEGORIES.map(({ key, label }) => [key, label]));
+  }
+
   function toast(message) {
     const element = $('toast');
     element.textContent = message;
     element.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { element.hidden = true; }, 3500);
+  }
+
+  function openPasswordDialog(gameId) {
+    passwordGameId = gameId;
+    const dialog = $('password-dialog');
+    const input = $('password-dialog-input');
+    $('password-dialog-error').hidden = true;
+    input.value = '';
+    dialog.showModal();
+    input.focus();
   }
 
   function speak(text) {
@@ -184,11 +187,11 @@
     }
 
     if (state.claims.length === 0) {
-      $('claims').innerHTML = '<p class="muted">No claims yet.</p>';
+      setHtml($('claims'), '<p class="muted">No claims yet.</p>');
       return;
     }
 
-    $('claims').innerHTML = state.claims.map((claim) => {
+    setHtml($('claims'), state.claims.map((claim) => {
       const winner = state.winners[claim.category];
       let action = '';
       if (claim.status === 'pending' && !winner) {
@@ -200,20 +203,21 @@
         ? '<span class="badge">First caller</span>'
         : '';
       const reason = claim.reason ? `<span class="muted">${esc(claim.reason)}</span>` : '';
-      return `<div class="claim-row"><span class="muted">${fmtTime(claim.at)}</span>${playerLabel(claim.playerName, claim.playerId)}<span>${esc(LABELS[claim.category] || claim.category)}</span><span class="status ${claim.status}">${claim.status}</span>${badge}${reason}${action}</div>`;
-    }).join('');
+      const response = claim.responseMs == null ? '' : ` · ${elapsedLabel(claim.responseMs)} response`;
+      return `<div class="claim-row"><span class="muted">${fmtTime(claim.at)}${response}</span>${playerLabel(claim.playerName, claim.playerId)}<span>${esc(LABELS[claim.category] || claim.category)}</span><span class="status ${claim.status}">${claim.status}</span>${badge}${reason}${action}</div>`;
+    }).join(''));
   }
 
   function renderWinners() {
-    $('winners').innerHTML = CATEGORIES
+    setHtml($('winners'), CATEGORIES
       .filter((category) => state.settings.categories[category.key])
       .map((category) => {
         const winner = state.winners[category.key];
         if (!winner) {
           return `<li>${esc(LABELS[category.key])}: <span class="muted">—</span></li>`;
         }
-        return `<li>${esc(LABELS[category.key])}: ${playerLabel(winner.playerName, winner.playerId)} <span class="muted">${esc(winner.claimId)} · ${fmtTime(winner.at)}</span></li>`;
-      }).join('');
+        return `<li>${esc(LABELS[category.key])}: ${playerLabel(winner.playerName, winner.playerId)} <span class="muted">${esc(winner.claimId)} · ${fmtTime(winner.at)}${winner.responseMs == null ? '' : ` · ${elapsedLabel(winner.responseMs)} response`}</span></li>`;
+      }).join(''));
   }
 
   function renderHistory() {
@@ -227,7 +231,7 @@
     const canLogout = !state.game.started;
     $('active-player-count').textContent = players.length;
     $('logout-all-players').hidden = !canLogout || players.length === 0;
-    $('active-players').innerHTML = players.length
+    setHtml($('active-players'), players.length
       ? players.map((player) => {
         const logout = canLogout
           ? ` <button type="button" class="small ghost" data-logout="${esc(player.id)}">Force logout</button>`
@@ -237,7 +241,7 @@
           : ` <span class="muted">${player.tickets} ticket${player.tickets === 1 ? '' : 's'}</span>`;
         return `<li>${playerLabel(player.name, player.id)}${tickets}${logout}</li>`;
       }).join('')
-      : '<li class="muted">No players yet.</li>';
+      : '<li class="muted">No players yet.</li>');
   }
 
   function renderBanner() {
@@ -252,9 +256,12 @@
         const winner = state.winners[category.key];
         return `<li>${esc(LABELS[category.key])}: ${esc(winner.playerName || winner.playerId)}</li>`;
       });
-    banner.innerHTML = parts.length
-      ? `<strong>Game over</strong><ul class="banner-list">${parts.join('')}</ul>`
-      : 'Game over';
+    setHtml(
+      banner,
+      parts.length
+        ? `<strong>Game over</strong><ul class="banner-list">${parts.join('')}</ul>`
+        : 'Game over',
+    );
     banner.hidden = false;
   }
 
@@ -355,23 +362,23 @@
     const leaders = scores.filter((score) => score.correct === best);
     const total = summary.totalCorrect || 0;
     const fastest = summary.questions.filter((question) => question.quickest).length;
-    $('trivia-summary-fastest').textContent =
-      `${fastest} fastest correct answer${fastest === 1 ? '' : 's'}`;
-    $('trivia-summary-total').textContent =
-      `${total} correct answer${total === 1 ? '' : 's'} across ${summary.questions.length} question${summary.questions.length === 1 ? '' : 's'}`;
-    $('trivia-summary-top').innerHTML = leaders.length
+    setText($('trivia-summary-fastest'),
+      `${fastest} fastest correct answer${fastest === 1 ? '' : 's'}`);
+    setText($('trivia-summary-total'),
+      `${total} correct answer${total === 1 ? '' : 's'} across ${summary.questions.length} question${summary.questions.length === 1 ? '' : 's'}`);
+    setHtml($('trivia-summary-top'), leaders.length
       ? `Most correct: ${leaders.map((score) => playerLabel(score.playerName, score.playerId)).join(', ')} (${best})`
-      : 'No correct answers';
-    $('trivia-standings').innerHTML = scores.length
+      : 'No correct answers');
+    setHtml($('trivia-standings'), scores.length
       ? scores.map((score) => (
         `<li>${playerLabel(score.playerName, score.playerId)}<span class="trivia-time">${score.correct} correct</span></li>`
       )).join('')
-      : '<li class="muted">No players</li>';
-    $('trivia-quickest-list').innerHTML = summary.questions.map((question) => (
+      : '<li class="muted">No players</li>');
+    setHtml($('trivia-quickest-list'), summary.questions.map((question) => (
       `<li><span class="trivia-question">Q${question.number}. ${esc(question.prompt)}</span>${question.quickest
         ? `<span class="trivia-time">${playerLabel(question.quickest.playerName, question.quickest.playerId)} · ${elapsedLabel(question.quickest.elapsedMs)}</span>`
         : '<span class="trivia-time muted">No correct answers</span>'}</li>`
-    )).join('');
+    )).join(''));
     card.hidden = false;
   }
 
@@ -390,21 +397,21 @@
     $('trivia-category').textContent = question.difficulty
       ? `${question.category} · ${difficultyLabel(question.difficulty)}`
       : question.category;
-    $('trivia-prompt').textContent = question.prompt;
+    setText($('trivia-prompt'), question.prompt);
     $('trivia-answer-count').textContent =
       `${question.answerCount} of ${trivia.playerCount} players answered`;
     startCountdown('trivia-timer-admin', question.endsAt, trivia.phase === 'answering');
 
     if (revealed && result) {
-      $('trivia-distribution').innerHTML = result.counts.map((count, index) => (
+      setHtml($('trivia-distribution'), result.counts.map((count, index) => (
         `<div class="choice ${index === result.correct ? 'correct' : ''}"><span class="choice-letter">${'ABCD'[index]}</span>${esc(question.choices[index])}<span class="count">${count}</span></div>`
-      )).join('');
+      )).join(''));
       const answers = result.correctAnswers || [];
-      $('trivia-quickest').innerHTML =
-        `<div class="muted">${answers.length} correct answer${answers.length === 1 ? '' : 's'} · fastest first</div>${correctAnswerList(answers)}`;
+      setHtml($('trivia-quickest'),
+        `<div class="muted">${answers.length} correct answer${answers.length === 1 ? '' : 's'} · fastest first</div>${correctAnswerList(answers)}`);
     } else {
-      $('trivia-distribution').innerHTML = '';
-      $('trivia-quickest').innerHTML = '';
+      setHtml($('trivia-distribution'), '');
+      setHtml($('trivia-quickest'), '');
     }
 
     $('reveal-question').disabled = trivia.phase !== 'answering';
@@ -470,7 +477,7 @@
       return;
     }
     const last = game.lastCall;
-    $('last-call').textContent = last ? `${last.letter} ${last.n}` : '—';
+    setText($('last-call'), last ? `${last.letter} ${last.n}` : '—');
     $('last-call').classList.toggle('no-call', !last);
     $('call-next').disabled = terminal || state.remaining === 0;
     $('undo-call').disabled = game.calledCount === 0;
@@ -718,18 +725,7 @@
 
     const passwordButton = event.target.closest('button[data-password]');
     if (passwordButton) {
-      const gameId = passwordButton.dataset.password;
-      const password = window.prompt('New game password (1-64 characters)');
-      if (password === null) return;
-      api(`/api/admin/games/${encodeURIComponent(gameId)}/password`, {
-        method: 'POST',
-        body: JSON.stringify({ password }),
-      })
-        .then(() => refresh())
-        .catch((error) => {
-          toast(error.message);
-          refresh();
-        });
+      openPasswordDialog(passwordButton.dataset.password);
       return;
     }
 
@@ -769,8 +765,34 @@
     }
   });
 
+  $('password-dialog-cancel').addEventListener('click', () => $('password-dialog').close());
+  $('password-dialog').addEventListener('close', () => { passwordGameId = null; });
+  $('password-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!passwordGameId) return;
+    const errorElement = $('password-dialog-error');
+    errorElement.hidden = true;
+    try {
+      await api(`/api/admin/games/${encodeURIComponent(passwordGameId)}/password`, {
+        method: 'POST',
+        body: JSON.stringify({ password: $('password-dialog-input').value }),
+      });
+      $('password-dialog').close();
+      await refresh();
+    } catch (error) {
+      errorElement.textContent = error.message;
+      errorElement.hidden = false;
+    }
+  });
+
   (async () => {
-    await refresh();
-    startPolling();
+    try {
+      await loadMeta();
+      await refresh();
+      startPolling();
+    } catch (error) {
+      showLogin();
+      toast(error.message);
+    }
   })();
 })();

@@ -18,7 +18,7 @@
         <input id="password" name="password" type="password" autocomplete="current-password" required>
         <button type="submit">Enter</button>
       </form>
-      <p id="login-error" class="error" hidden></p>
+      <p id="login-error" class="error" role="alert" hidden></p>
     </section>
 
     <section id="game-view" hidden>
@@ -35,15 +35,15 @@
         <button id="logout" class="ghost" type="button">Leave</button>
       </header>
 
-      <div id="game-banner" class="banner" hidden></div>
+      <div id="game-banner" class="banner" role="status" aria-live="polite" hidden></div>
 
       <section id="trivia-card" class="card" hidden>
         <div class="label"><span id="trivia-category">—</span> · Question <span id="trivia-progress">—</span></div>
-        <h2 id="trivia-prompt">—</h2>
-        <div id="trivia-timer" class="trivia-timer muted" hidden></div>
+        <h2 id="trivia-prompt" aria-live="polite">—</h2>
+        <div id="trivia-timer" class="trivia-timer muted" role="timer" aria-live="off" hidden></div>
         <div id="trivia-choices" class="trivia-choices"></div>
-        <div id="trivia-result" class="trivia-result" hidden></div>
-        <p id="trivia-waiting" class="muted" hidden>Waiting for the next question…</p>
+        <div id="trivia-result" class="trivia-result" aria-live="polite" hidden></div>
+        <p id="trivia-waiting" class="muted" role="status" hidden>Waiting for the next question…</p>
         <div id="trivia-summary" class="trivia-summary" hidden>
           <h2>Final results</h2>
           <div id="trivia-summary-fastest" class="muted"></div>
@@ -53,44 +53,44 @@
         </div>
       </section>
 
-      <section id="waiting" class="card" hidden>
+      <section id="waiting" class="card" role="status" hidden>
         <h2>Awaiting new game…</h2>
         <p class="muted">The admin will start the next game shortly.</p>
       </section>
 
-      <section id="tickets" class="tickets"></section>
+      <section id="tickets" class="tickets" aria-label="Your cards"></section>
 
       <div id="game-content">
         <section id="claim-card" class="card">
           <h2>Claim a prize</h2>
           <div id="claim-buttons" class="claim-buttons"></div>
-          <ul id="my-claims" class="claims-list"></ul>
+          <ul id="my-claims" class="claims-list" aria-live="polite"></ul>
         </section>
 
         <section id="won-card" class="card" hidden>
           <h2>Categories won</h2>
-          <ul id="my-wins" class="winners-list"></ul>
+          <ul id="my-wins" class="winners-list" aria-live="polite"></ul>
         </section>
 
         <section id="call-panel" class="card call-panel">
           <div class="label">Last call</div>
-          <div id="last-call" class="last-call no-call">—</div>
+          <div id="last-call" class="last-call no-call" role="status" aria-live="polite" aria-atomic="true">—</div>
           <div class="label">Called <span id="called-count">0</span> of 75</div>
         </section>
 
         <section id="numbers-card" class="card">
           <h2>Numbers called</h2>
-          <div id="called-board" class="board"></div>
+          <div id="called-board" class="board" role="group" aria-label="Called numbers"></div>
         </section>
 
         <section id="winners-card" class="card">
           <h2>Winners</h2>
-          <ul id="winners" class="winners-list"></ul>
+          <ul id="winners" class="winners-list" aria-live="polite"></ul>
         </section>
       </div>
     </section>
 
-    <div id="toast" class="toast" hidden></div>
+    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
   </main>
   <script src="/app.js"></script>
 </body>

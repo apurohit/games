@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rand::{Rng, RngExt};
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -67,6 +68,7 @@ pub enum TriviaPhase {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(usize)]
 pub enum Category {
     #[serde(rename = "jaldi5")]
     Jaldi5,
@@ -115,10 +117,16 @@ pub const CATEGORY_ORDER: [Category; 14] = [
     Category::FullHouse,
 ];
 
+pub const CATEGORY_COUNT: usize = CATEGORY_ORDER.len();
+
 /// Bumped when the category set changes; stored state below this is migrated.
 pub const CATEGORY_SCHEMA: u32 = 3;
 
 impl Category {
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             Category::Jaldi5 => "jaldi5",
@@ -178,43 +186,50 @@ impl Category {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug)]
 pub struct Categories {
-    pub jaldi5: bool,
-    pub row1: bool,
-    pub row2: bool,
-    pub row3: bool,
-    pub row4: bool,
-    pub row5: bool,
-    pub col1: bool,
-    pub col2: bool,
-    pub col3: bool,
-    pub col4: bool,
-    pub col5: bool,
-    pub diagdown: bool,
-    pub diagup: bool,
-    pub fullhouse: bool,
+    enabled: [bool; CATEGORY_COUNT],
 }
 
 impl Default for Categories {
     fn default() -> Self {
-        Categories {
-            jaldi5: false,
-            row1: true,
-            row2: true,
-            row3: true,
-            row4: true,
-            row5: true,
-            col1: true,
-            col2: true,
-            col3: true,
-            col4: true,
-            col5: true,
-            diagdown: false,
-            diagup: false,
-            fullhouse: true,
+        let mut enabled = [false; CATEGORY_COUNT];
+        for category in CATEGORY_ORDER {
+            enabled[category.index()] = !matches!(
+                category,
+                Category::Jaldi5 | Category::DiagDown | Category::DiagUp
+            );
         }
+        Categories { enabled }
+    }
+}
+
+impl Serialize for Categories {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = serializer.serialize_map(Some(CATEGORY_COUNT))?;
+        for category in CATEGORY_ORDER {
+            map.serialize_entry(category.key(), &self.get(category))?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Categories {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let values = BTreeMap::<String, bool>::deserialize(deserializer)?;
+        let mut categories = Categories::default();
+        for (key, value) in values {
+            if let Some(category) = Category::from_key(&key) {
+                categories.set(category, value);
+            }
+        }
+        Ok(categories)
     }
 }
 
@@ -228,45 +243,15 @@ impl Categories {
     }
 
     pub fn get(&self, cat: Category) -> bool {
-        match cat {
-            Category::Jaldi5 => self.jaldi5,
-            Category::Row1 => self.row1,
-            Category::Row2 => self.row2,
-            Category::Row3 => self.row3,
-            Category::Row4 => self.row4,
-            Category::Row5 => self.row5,
-            Category::Col1 => self.col1,
-            Category::Col2 => self.col2,
-            Category::Col3 => self.col3,
-            Category::Col4 => self.col4,
-            Category::Col5 => self.col5,
-            Category::DiagDown => self.diagdown,
-            Category::DiagUp => self.diagup,
-            Category::FullHouse => self.fullhouse,
-        }
+        self.enabled[cat.index()]
     }
 
     pub fn set(&mut self, cat: Category, value: bool) {
-        match cat {
-            Category::Jaldi5 => self.jaldi5 = value,
-            Category::Row1 => self.row1 = value,
-            Category::Row2 => self.row2 = value,
-            Category::Row3 => self.row3 = value,
-            Category::Row4 => self.row4 = value,
-            Category::Row5 => self.row5 = value,
-            Category::Col1 => self.col1 = value,
-            Category::Col2 => self.col2 = value,
-            Category::Col3 => self.col3 = value,
-            Category::Col4 => self.col4 = value,
-            Category::Col5 => self.col5 = value,
-            Category::DiagDown => self.diagdown = value,
-            Category::DiagUp => self.diagup = value,
-            Category::FullHouse => self.fullhouse = value,
-        }
+        self.enabled[cat.index()] = value;
     }
 
     pub fn any_enabled(&self) -> bool {
-        CATEGORY_ORDER.iter().any(|cat| self.get(*cat))
+        self.enabled.iter().any(|enabled| *enabled)
     }
 
     /// Parse a comma-separated list of category keys; listed categories are
@@ -292,62 +277,55 @@ impl Categories {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug)]
 pub struct Winners {
-    pub jaldi5: Option<String>,
-    pub row1: Option<String>,
-    pub row2: Option<String>,
-    pub row3: Option<String>,
-    pub row4: Option<String>,
-    pub row5: Option<String>,
-    pub col1: Option<String>,
-    pub col2: Option<String>,
-    pub col3: Option<String>,
-    pub col4: Option<String>,
-    pub col5: Option<String>,
-    pub diagdown: Option<String>,
-    pub diagup: Option<String>,
-    pub fullhouse: Option<String>,
+    winners: [Option<String>; CATEGORY_COUNT],
+}
+
+impl Default for Winners {
+    fn default() -> Self {
+        Winners {
+            winners: std::array::from_fn(|_| None),
+        }
+    }
+}
+
+impl Serialize for Winners {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = serializer.serialize_map(Some(CATEGORY_COUNT))?;
+        for category in CATEGORY_ORDER {
+            map.serialize_entry(category.key(), &self.get(category))?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Winners {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let values = BTreeMap::<String, Option<String>>::deserialize(deserializer)?;
+        let mut winners = Winners::default();
+        for (key, value) in values {
+            if let Some(category) = Category::from_key(&key) {
+                winners.set(category, value);
+            }
+        }
+        Ok(winners)
+    }
 }
 
 impl Winners {
     pub fn get(&self, cat: Category) -> Option<&String> {
-        match cat {
-            Category::Jaldi5 => self.jaldi5.as_ref(),
-            Category::Row1 => self.row1.as_ref(),
-            Category::Row2 => self.row2.as_ref(),
-            Category::Row3 => self.row3.as_ref(),
-            Category::Row4 => self.row4.as_ref(),
-            Category::Row5 => self.row5.as_ref(),
-            Category::Col1 => self.col1.as_ref(),
-            Category::Col2 => self.col2.as_ref(),
-            Category::Col3 => self.col3.as_ref(),
-            Category::Col4 => self.col4.as_ref(),
-            Category::Col5 => self.col5.as_ref(),
-            Category::DiagDown => self.diagdown.as_ref(),
-            Category::DiagUp => self.diagup.as_ref(),
-            Category::FullHouse => self.fullhouse.as_ref(),
-        }
+        self.winners[cat.index()].as_ref()
     }
 
     pub fn set(&mut self, cat: Category, value: Option<String>) {
-        match cat {
-            Category::Jaldi5 => self.jaldi5 = value,
-            Category::Row1 => self.row1 = value,
-            Category::Row2 => self.row2 = value,
-            Category::Row3 => self.row3 = value,
-            Category::Row4 => self.row4 = value,
-            Category::Row5 => self.row5 = value,
-            Category::Col1 => self.col1 = value,
-            Category::Col2 => self.col2 = value,
-            Category::Col3 => self.col3 = value,
-            Category::Col4 => self.col4 = value,
-            Category::Col5 => self.col5 = value,
-            Category::DiagDown => self.diagdown = value,
-            Category::DiagUp => self.diagup = value,
-            Category::FullHouse => self.fullhouse = value,
-        }
+        self.winners[cat.index()] = value;
     }
 }
 
@@ -374,14 +352,43 @@ pub struct Player {
     pub tickets: Vec<Ticket>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClaimReason {
+    #[serde(rename = "category_already_won", alias = "Category already won")]
+    CategoryAlreadyWon,
+    #[serde(rename = "category_disabled", alias = "Category disabled")]
+    CategoryDisabled,
+    #[serde(rename = "invalidated_by_undo", alias = "Invalidated by undo")]
+    InvalidatedByUndo,
+    #[serde(rename = "no_longer_qualifies", alias = "No longer qualifies")]
+    NoLongerQualifies,
+}
+
+impl ClaimReason {
+    /// Human-readable text for the API and the player UI.
+    pub fn message(self) -> &'static str {
+        match self {
+            ClaimReason::CategoryAlreadyWon => "Category already won",
+            ClaimReason::CategoryDisabled => "Category disabled",
+            ClaimReason::InvalidatedByUndo => "Invalidated by undo",
+            ClaimReason::NoLongerQualifies => "No longer qualifies",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Claim {
     pub id: String,
     pub player_id: String,
     pub category: Category,
     pub at: u64,
+    /// Milliseconds between the call that completed the winning pattern and the
+    /// claim. Absent on claims stored before response timing was recorded.
+    #[serde(default)]
+    pub response_ms: Option<u64>,
     pub status: ClaimStatus,
-    pub reason: Option<String>,
+    #[serde(default)]
+    pub reason: Option<ClaimReason>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -414,7 +421,7 @@ impl Default for TriviaConfig {
             categories: Vec::new(),
             difficulties: TRIVIA_DIFFICULTIES.to_vec(),
             question_count: 10,
-            timed: true,
+            timed: false,
             seconds: 15,
         }
     }
@@ -484,7 +491,7 @@ pub struct Game {
     pub players: BTreeMap<String, Player>,
     pub claims: Vec<Claim>,
     pub winners: Winners,
-    /// SHA-256 hex of the game password; empty when no password is set.
+    /// Argon2id PHC string for the game password; empty when no password is set.
     #[serde(default)]
     pub password_hash: String,
     #[serde(default)]
@@ -565,11 +572,16 @@ mod tests {
     #[test]
     fn categories_enabled_order_is_stable() {
         let cats = Categories::default();
-        assert!(!cats.jaldi5);
-        assert!(!cats.diagdown);
-        assert!(!cats.diagup);
-        assert!(cats.row1 && cats.row5 && cats.col1 && cats.col5);
-        assert!(cats.fullhouse);
+        assert!(!cats.get(Category::Jaldi5));
+        assert!(!cats.get(Category::DiagDown));
+        assert!(!cats.get(Category::DiagUp));
+        assert!(
+            cats.get(Category::Row1)
+                && cats.get(Category::Row5)
+                && cats.get(Category::Col1)
+                && cats.get(Category::Col5)
+        );
+        assert!(cats.get(Category::FullHouse));
         assert_eq!(
             cats.enabled(),
             vec![
@@ -587,10 +599,8 @@ mod tests {
             ]
         );
 
-        let mut custom = Categories::default();
-        custom.row3 = false;
-        custom.fullhouse = false;
-        custom.diagup = true;
+        let custom =
+            Categories::from_csv("row1,row2,row4,row5,col1,col2,col3,col4,col5,diagup").unwrap();
         assert_eq!(
             custom.enabled(),
             vec![
@@ -606,6 +616,32 @@ mod tests {
                 Category::DiagUp,
             ]
         );
+    }
+
+    #[test]
+    fn legacy_claim_reason_text_still_deserializes() {
+        let claim: Claim = serde_json::from_value(serde_json::json!({
+            "id": "C-1",
+            "player_id": "P-1",
+            "category": "row1",
+            "at": 1,
+            "status": "rejected",
+            "reason": "Category already won"
+        }))
+        .unwrap();
+        assert_eq!(claim.reason, Some(ClaimReason::CategoryAlreadyWon));
+        assert_eq!(claim.response_ms, None);
+        assert_eq!(
+            claim.reason.map(ClaimReason::message),
+            Some("Category already won")
+        );
+        let serialized = serde_json::to_value(&claim).unwrap();
+        assert_eq!(serialized["reason"], "category_already_won");
+    }
+
+    #[test]
+    fn trivia_defaults_to_untimed() {
+        assert!(!TriviaConfig::default().timed);
     }
 
     #[test]
@@ -625,5 +661,36 @@ mod tests {
 
         assert!(Categories::from_csv("row1,nope").is_err());
         assert!(Categories::from_csv("").is_err());
+    }
+
+    #[test]
+    fn category_index_matches_the_order_array() {
+        for category in CATEGORY_ORDER {
+            assert_eq!(CATEGORY_ORDER[category.index()], category);
+        }
+    }
+
+    #[test]
+    fn categories_and_winners_keep_their_json_shape() {
+        let categories = Categories::default();
+        let value = serde_json::to_value(&categories).unwrap();
+        assert_eq!(value["jaldi5"], false);
+        assert_eq!(value["row1"], true);
+        assert_eq!(value["fullhouse"], true);
+
+        let parsed: Categories =
+            serde_json::from_value(serde_json::json!({ "row1": false })).unwrap();
+        assert!(!parsed.get(Category::Row1));
+        assert!(parsed.get(Category::Row2), "missing keys keep defaults");
+        assert!(parsed.get(Category::FullHouse));
+
+        let mut winners = Winners::default();
+        winners.set(Category::Row1, Some("C-1".to_string()));
+        let value = serde_json::to_value(&winners).unwrap();
+        assert_eq!(value["row1"], "C-1");
+        assert!(value["row2"].is_null());
+        let parsed: Winners = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.get(Category::Row1).map(String::as_str), Some("C-1"));
+        assert!(parsed.get(Category::Row2).is_none());
     }
 }

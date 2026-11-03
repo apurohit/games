@@ -3,6 +3,10 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use argon2::{
+    password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier},
+    Argon2,
+};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
@@ -13,7 +17,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::model::{now_ms, random_hex};
-use crate::AppState;
+use crate::{AppState, LockState};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -232,6 +236,26 @@ pub fn password_matches(provided: &str, expected: &str) -> bool {
     hashes_match(&hash_password(provided), &hash_password(expected))
 }
 
+/// Hash a game password with Argon2id and a fresh random salt (PHC string).
+pub fn hash_game_password(password: &str) -> String {
+    Argon2::default()
+        .hash_password(password.as_bytes())
+        .expect("argon2 accepts 1-64 byte passwords")
+        .to_string()
+}
+
+/// Verify a game password against a stored Argon2id PHC string. Legacy SHA-256
+/// hashes deliberately do not match: the 2026 review replaced that format and no
+/// deployment carries the old format forward.
+pub fn game_password_matches(provided: &str, stored: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(provided.as_bytes(), &parsed)
+        .is_ok()
+}
+
 pub fn identity_key(ip: &str, sid: &str) -> String {
     hex::encode(Sha256::digest(format!("{ip}|{sid}").as_bytes()))
 }
@@ -265,7 +289,7 @@ pub fn require_player_key(
     let game_id =
         token_subject(&app.config.session_secret, "player", &token).ok_or_else(ApiError::unauth)?;
     let key = identity_key(ip, sid);
-    let state = app.state.lock().expect("state lock");
+    let state = app.state.lock_state();
     let game = state
         .games
         .iter()
@@ -340,6 +364,18 @@ mod tests {
     fn passwords_match_only_when_equal() {
         assert!(password_matches("hunter2", "hunter2"));
         assert!(!password_matches("hunter2", "hunter3"));
+    }
+
+    #[test]
+    fn game_passwords_are_salted_and_verify() {
+        let first = hash_game_password("alpha");
+        let second = hash_game_password("alpha");
+        assert!(first.starts_with("$argon2id$"), "{first}");
+        assert_ne!(first, second, "each hash uses a fresh salt");
+        assert!(game_password_matches("alpha", &first));
+        assert!(!game_password_matches("beta", &first));
+        assert!(!game_password_matches("alpha", "legacy-sha256-hex"));
+        assert!(!game_password_matches("alpha", ""));
     }
 
     #[test]

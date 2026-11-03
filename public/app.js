@@ -2,30 +2,15 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const CATEGORIES = [
-    { key: 'jaldi5', label: 'Quick 5 (Jaldi 5)' },
-    { key: 'row1', label: 'Row 1' },
-    { key: 'row2', label: 'Row 2' },
-    { key: 'row3', label: 'Row 3' },
-    { key: 'row4', label: 'Row 4' },
-    { key: 'row5', label: 'Row 5' },
-    { key: 'col1', label: 'Column B' },
-    { key: 'col2', label: 'Column I' },
-    { key: 'col3', label: 'Column N' },
-    { key: 'col4', label: 'Column G' },
-    { key: 'col5', label: 'Column O' },
-    { key: 'diagdown', label: 'Diagonal ↘' },
-    { key: 'diagup', label: 'Diagonal ↗' },
-    { key: 'fullhouse', label: 'Full House' },
-  ];
-  const GROUPS = [
-    { letter: 'B', lo: 1 },
-    { letter: 'I', lo: 16 },
-    { letter: 'N', lo: 31 },
-    { letter: 'G', lo: 46 },
-    { letter: 'O', lo: 61 },
-  ];
-  const LABELS = Object.fromEntries(CATEGORIES.map((category) => [category.key, category.label]));
+  const setText = (element, value) => {
+    if (element.textContent !== value) element.textContent = value;
+  };
+  const setHtml = (element, value) => {
+    if (element.innerHTML !== value) element.innerHTML = value;
+  };
+  let CATEGORIES = [];
+  let GROUPS = [];
+  let LABELS = {};
   const HINT_DURATION_MS = 5000;
 
   let state = null;
@@ -60,6 +45,13 @@
     return data;
   }
 
+  async function loadMeta() {
+    const meta = await api('/api/meta');
+    CATEGORIES = meta.categories.map(({ key, label }) => ({ key, label }));
+    GROUPS = meta.columns.map(({ letter, lo }) => ({ letter, lo }));
+    LABELS = Object.fromEntries(CATEGORIES.map(({ key, label }) => [key, label]));
+  }
+
   function toast(message) {
     const element = $('toast');
     element.textContent = message;
@@ -74,27 +66,6 @@
 
   function calledSet() {
     return new Set(state.game.called.map((call) => call.n));
-  }
-
-  function ticketQualifies(ticket, category) {
-    const marked = new Set(ticket.daubs.map(([r, c]) => `${r},${c}`));
-    marked.add('2,2');
-    const has = (r, c) => marked.has(`${r},${c}`);
-    const rowComplete = (row) => [0, 1, 2, 3, 4].every((c) => has(row, c));
-    const columnComplete = (column) => [0, 1, 2, 3, 4].every((r) => has(r, column));
-
-    if (category === 'jaldi5') return marked.size >= 5;
-    if (category === 'fullhouse') return marked.size === 25;
-    if (category === 'diagdown') return [0, 1, 2, 3, 4].every((i) => has(i, i));
-    if (category === 'diagup') return [0, 1, 2, 3, 4].every((i) => has(i, 4 - i));
-
-    const row = /^row([1-5])$/.exec(category);
-    if (row) return rowComplete(Number(row[1]) - 1);
-
-    const column = /^col([1-5])$/.exec(category);
-    if (column) return columnComplete(Number(column[1]) - 1);
-
-    return false;
   }
 
   function restorePlayerName() {
@@ -146,13 +117,13 @@
         ? '<button id="add-ticket" type="button" class="small">Add card</button>'
         : ''}</div>`
       : '';
-    $('tickets').innerHTML = toolbar + state.me.tickets.map((ticket) => {
+    const html = toolbar + state.me.tickets.map((ticket) => {
       const cells = [];
       for (let r = 0; r < 5; r += 1) {
         for (let c = 0; c < 5; c += 1) {
           const number = ticket.grid[r][c];
           let className = 'idle';
-          let text = number === null ? 'FREE' : String(number);
+          const text = number === null ? 'FREE' : String(number);
           let disabled = false;
           if (number === null) {
             className = 'free';
@@ -168,6 +139,7 @@
       }
       return `<article class="ticket"><div class="ticket-head">${GROUPS.map((group) => `<span>${group.letter}</span>`).join('')}</div><div class="ticket-grid">${cells.join('')}</div><div class="ticket-id">${esc(ticket.id)}</div></article>`;
     }).join('');
+    setHtml($('tickets'), html);
   }
 
   function renderClaims() {
@@ -184,7 +156,7 @@
     } else {
       const button = (category) => {
         const waiting = pending.has(category.key);
-        const qualifies = state.me.tickets.some((ticket) => ticketQualifies(ticket, category.key));
+        const qualifies = state.me.claimable.includes(category.key);
         const disabled = waiting || !qualifies;
         return `<button type="button" data-category="${category.key}" ${disabled ? 'disabled' : ''}>Claim ${esc(category.label)}</button>`;
       };
@@ -208,12 +180,12 @@
       winner: 'Confirmed winner',
       rejected: 'Not accepted',
     };
-    $('my-claims').innerHTML = state.me.claims.length
+    setHtml($('my-claims'), state.me.claims.length
       ? state.me.claims.map((claim) => {
         const reason = claim.reason ? ` <span class="muted">(${esc(claim.reason)})</span>` : '';
         return `<li><strong>${esc(LABELS[claim.category] || claim.category)}</strong> — ${statusText[claim.status] || claim.status}${reason}</li>`;
       }).join('')
-      : '<li class="muted">No claims yet.</li>';
+      : '<li class="muted">No claims yet.</li>');
   }
 
   function renderWins() {
@@ -223,18 +195,18 @@
       return winner && winner.playerId === state.me.id;
     });
     $('won-card').hidden = won.length === 0;
-    $('my-wins').innerHTML = won.map((category) => `<li>${esc(category.label)}</li>`).join('');
+    setHtml($('my-wins'), won.map((category) => `<li>${esc(category.label)}</li>`).join(''));
   }
 
   function renderWinners() {
-    $('winners').innerHTML = CATEGORIES
+    setHtml($('winners'), CATEGORIES
       .filter((category) => state.settings.categories[category.key])
       .map((category) => {
         const winner = state.winners[category.key];
         const value = winner ? `<strong>${esc(winner.playerName || winner.playerId)}</strong>` : '<span class="muted">—</span>';
         const when = winner ? ` <span class="muted">${fmtTime(winner.at)}</span>` : '';
         return `<li>${esc(category.label)}: ${value}${when}</li>`;
-      }).join('');
+      }).join(''));
   }
 
   function renderBanner() {
@@ -249,9 +221,12 @@
         const winner = state.winners[category.key];
         return `<li>${esc(LABELS[category.key])}: ${esc(winner.playerName || winner.playerId)}</li>`;
       });
-    banner.innerHTML = parts.length
-      ? `<strong>Game over</strong><ul class="banner-list">${parts.join('')}</ul>`
-      : 'Game over';
+    setHtml(
+      banner,
+      parts.length
+        ? `<strong>Game over</strong><ul class="banner-list">${parts.join('')}</ul>`
+        : 'Game over',
+    );
     banner.hidden = false;
   }
 
@@ -359,10 +334,10 @@
       ? `${question.category} · ${difficultyLabel(question.difficulty)}`
       : question.category;
     $('trivia-progress').textContent = `${question.number} of ${question.total}`;
-    $('trivia-prompt').textContent = question.prompt;
+    setText($('trivia-prompt'), question.prompt);
     updateTriviaTimer(trivia.phase === 'answering' ? question.endsAt : null);
 
-    $('trivia-choices').innerHTML = choices.map((choice, index) => {
+    setHtml($('trivia-choices'), choices.map((choice, index) => {
       const classes = ['choice'];
       if (trivia.myChoice === index) classes.push('selected');
       if (revealed && result) {
@@ -371,7 +346,7 @@
       }
       const disabled = locked ? 'disabled' : '';
       return `<button type="button" class="${classes.join(' ')}" data-choice="${index}" ${disabled}><span class="choice-letter">${'ABCD'[index]}</span><span class="choice-text">${esc(choice)}</span></button>`;
-    }).join('');
+    }).join(''));
 
     const resultElement = $('trivia-result');
     if (revealed && result) {
@@ -384,7 +359,7 @@
       const own = result.myCorrect === null
         ? ''
         : `<div>${result.myCorrect ? 'Your answer was correct.' : 'Your answer was wrong.'}</div>`;
-      resultElement.innerHTML = `<div>${counts}</div>${own}<div class="muted">${answers.length} correct answer${answers.length === 1 ? '' : 's'} · fastest first</div>${correctAnswerList(answers)}`;
+      setHtml(resultElement, `<div>${counts}</div>${own}<div class="muted">${answers.length} correct answer${answers.length === 1 ? '' : 's'} · fastest first</div>${correctAnswerList(answers)}`);
       resultElement.hidden = false;
     } else {
       resultElement.hidden = true;
@@ -445,7 +420,7 @@
 
     $('called-count').textContent = state.game.calledCount;
     const last = state.game.lastCall;
-    $('last-call').textContent = last ? `${last.letter} ${last.n}` : '—';
+    setText($('last-call'), last ? `${last.letter} ${last.n}` : '—');
     $('last-call').classList.toggle('no-call', !last);
     renderBoard();
     renderTickets();
@@ -602,6 +577,7 @@
   (async () => {
     restorePlayerName();
     try {
+      await loadMeta();
       applyState(await api('/api/state'));
       startPolling();
     } catch (error) {

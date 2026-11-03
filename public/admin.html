@@ -16,7 +16,7 @@
         <input id="admin-password" name="password" type="password" autocomplete="current-password" required>
         <button type="submit">Enter</button>
       </form>
-      <p id="admin-login-error" class="error" hidden></p>
+      <p id="admin-login-error" class="error" role="alert" hidden></p>
     </section>
 
     <section id="admin-app" hidden>
@@ -27,9 +27,9 @@
         <button id="admin-logout" class="ghost" type="button">Leave</button>
       </header>
 
-      <div id="game-banner" class="banner" hidden></div>
+      <div id="game-banner" class="banner" role="status" aria-live="polite" hidden></div>
 
-      <section class="card" id="trivia-summary-card" hidden>
+      <section class="card" id="trivia-summary-card" aria-live="polite" hidden>
         <h2>Final results</h2>
         <div id="trivia-summary-fastest" class="muted"></div>
         <div id="trivia-summary-total" class="muted"></div>
@@ -57,7 +57,7 @@
       <div class="two-col">
         <section class="card call-panel" id="call-panel">
           <h2>Call</h2>
-          <div id="last-call" class="last-call no-call">—</div>
+          <div id="last-call" class="last-call no-call" role="status" aria-live="polite" aria-atomic="true">—</div>
           <div id="start-controls">
             <p class="muted">Choose the prize categories, then start the game for everyone.</p>
             <button id="start-game" type="button">Start Bingo Game</button>
@@ -98,7 +98,7 @@
         </div>
         <div class="row trivia-actions">
           <label>Questions <input id="trivia-question-count" type="number" min="1" max="50" value="10"></label>
-          <label class="checkbox"><input id="trivia-timed" type="checkbox" checked> Timed questions</label>
+          <label class="checkbox"><input id="trivia-timed" type="checkbox"> Timed questions</label>
           <label>Seconds <input id="trivia-seconds" type="number" min="3" max="120" value="15"></label>
         </div>
         <div class="row trivia-actions">
@@ -110,11 +110,11 @@
       <section class="card" id="trivia-console" hidden>
         <h2>Trivia · <span id="trivia-progress">—</span></h2>
         <div class="label" id="trivia-category">—</div>
-        <p id="trivia-prompt">—</p>
-        <div id="trivia-timer-admin" class="trivia-timer muted" hidden></div>
+        <p id="trivia-prompt" aria-live="polite">—</p>
+        <div id="trivia-timer-admin" class="trivia-timer muted" role="timer" aria-live="off" hidden></div>
         <div id="trivia-answer-count" class="muted"></div>
-        <div id="trivia-distribution"></div>
-        <div id="trivia-quickest" class="muted"></div>
+        <div id="trivia-distribution" aria-live="polite"></div>
+        <div id="trivia-quickest" class="muted" aria-live="polite"></div>
         <div class="row trivia-actions">
           <button id="reveal-question" type="button">Reveal</button>
           <button id="next-question" type="button">Next question</button>
@@ -124,23 +124,23 @@
       <div id="admin-game-content">
         <section class="card" id="claims-card">
           <h2>Claims</h2>
-          <div id="claims" class="claim-table"></div>
+          <div id="claims" class="claim-table" aria-live="polite"></div>
         </section>
 
         <section class="card" id="numbers-card">
           <h2>Numbers</h2>
-          <div id="board" class="board"></div>
+          <div id="board" class="board" role="group" aria-label="Called numbers"></div>
         </section>
 
         <section class="card" id="winners-card">
           <h2>Winners</h2>
-          <ul id="winners" class="winners-list"></ul>
+          <ul id="winners" class="winners-list" aria-live="polite"></ul>
         </section>
       </div>
 
       <section class="card" id="active-players-card">
         <h2>Active players <span id="active-player-count" class="muted"></span></h2>
-        <ul id="active-players" class="winners-list"></ul>
+        <ul id="active-players" class="winners-list" aria-live="polite"></ul>
         <button id="logout-all-players" class="small ghost" type="button" hidden>Force logout all players</button>
       </section>
 
@@ -153,7 +153,21 @@
       <p><a href="/admin/past-games">Past games</a></p>
     </section>
 
-    <div id="toast" class="toast" hidden></div>
+    <dialog id="password-dialog" aria-labelledby="password-dialog-title">
+      <form id="password-form">
+        <h2 id="password-dialog-title">Game password</h2>
+        <p class="muted">Set or change the password players use to join this game.</p>
+        <label for="password-dialog-input">New password (1–64 characters)</label>
+        <input id="password-dialog-input" type="password" maxlength="64" autocomplete="new-password" required>
+        <p id="password-dialog-error" class="error" role="alert" hidden></p>
+        <div class="row">
+          <button type="submit">Save password</button>
+          <button type="button" class="ghost" id="password-dialog-cancel">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
   </main>
   <script src="/admin.js"></script>
 </body>

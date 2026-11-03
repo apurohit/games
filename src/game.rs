@@ -1,16 +1,24 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rand::seq::{IndexedRandom, SliceRandom};
 
 use crate::auth::{self, ApiError};
 use crate::model::{
     now_ms, random_claim_id, random_player_id, random_ticket_id, Call, Categories, Category, Claim,
-    ClaimStatus, Game, GameKind, Player, State, Status, Ticket, TriviaPhase, CATEGORY_ORDER,
+    ClaimReason, ClaimStatus, Game, GameKind, Player, State, Status, Ticket, TriviaPhase,
+    CATEGORY_ORDER,
 };
 
 pub fn require_kind(game: &Game, kind: GameKind) -> Result<(), ApiError> {
     if game.kind != kind {
         return Err(ApiError::bad("Wrong game type for this action"));
+    }
+    Ok(())
+}
+
+pub fn require_active(game: &Game) -> Result<(), ApiError> {
+    if game.status != Status::Active {
+        return Err(ApiError::conflict("Game is finished"));
     }
     Ok(())
 }
@@ -91,6 +99,78 @@ pub fn qualifies_player(player: &Player, category: Category) -> bool {
         .tickets
         .iter()
         .any(|ticket| qualifies_ticket(ticket, category))
+}
+
+/// Cells forming the fixed pattern of a line-based category. `Jaldi5` and
+/// `FullHouse` have no fixed pattern and are handled separately.
+fn pattern_cells(category: Category) -> Vec<(usize, usize)> {
+    match category {
+        Category::Row1 => (0..5).map(|c| (0, c)).collect(),
+        Category::Row2 => (0..5).map(|c| (1, c)).collect(),
+        Category::Row3 => (0..5).map(|c| (2, c)).collect(),
+        Category::Row4 => (0..5).map(|c| (3, c)).collect(),
+        Category::Row5 => (0..5).map(|c| (4, c)).collect(),
+        Category::Col1 => (0..5).map(|r| (r, 0)).collect(),
+        Category::Col2 => (0..5).map(|r| (r, 1)).collect(),
+        Category::Col3 => (0..5).map(|r| (r, 2)).collect(),
+        Category::Col4 => (0..5).map(|r| (r, 3)).collect(),
+        Category::Col5 => (0..5).map(|r| (r, 4)).collect(),
+        Category::DiagDown => (0..5).map(|i| (i, i)).collect(),
+        Category::DiagUp => (0..5).map(|i| (i, 4 - i)).collect(),
+        Category::Jaldi5 | Category::FullHouse => Vec::new(),
+    }
+}
+
+/// Timestamp of the call that completed `category` on `ticket`: the pattern number
+/// called last. The free space counts as already marked. Returns `None` when the
+/// ticket does not qualify or its pattern includes a number that was never called.
+pub fn winning_call_at(game: &Game, ticket: &Ticket, category: Category) -> Option<u64> {
+    if !qualifies_ticket(ticket, category) {
+        return None;
+    }
+    let called_at: BTreeMap<u8, u64> = game.called.iter().map(|call| (call.n, call.at)).collect();
+    let cell_at = |r: usize, c: usize| -> Option<u64> {
+        ticket.grid[r][c].and_then(|number| called_at.get(&number).copied())
+    };
+    let times: Vec<u64> = match category {
+        Category::Jaldi5 => {
+            // The free space is one of the five marks, so the fourth daub completes
+            // the prize when daubs follow the calls.
+            let mut daub_times: Vec<u64> = ticket
+                .daubs
+                .iter()
+                .filter_map(|&(r, c)| cell_at(r as usize, c as usize))
+                .collect();
+            daub_times.sort_unstable();
+            daub_times.into_iter().take(4).collect()
+        }
+        Category::FullHouse => (0..5)
+            .flat_map(|r| (0..5).map(move |c| (r, c)))
+            .filter_map(|(r, c)| cell_at(r, c))
+            .collect(),
+        _ => pattern_cells(category)
+            .into_iter()
+            .filter_map(|(r, c)| cell_at(r, c))
+            .collect(),
+    };
+    times.into_iter().max()
+}
+
+/// Delay between the first moment `player` could have claimed `category` and the
+/// claim itself. A player holding several qualifying tickets reacted to the
+/// earliest one.
+fn claim_response_ms(
+    game: &Game,
+    player: &Player,
+    category: Category,
+    claimed_at: u64,
+) -> Option<u64> {
+    player
+        .tickets
+        .iter()
+        .filter_map(|ticket| winning_call_at(game, ticket, category))
+        .min()
+        .map(|winning_at| claimed_at.saturating_sub(winning_at))
 }
 
 pub fn ensure_player<'a>(
@@ -209,12 +289,17 @@ pub fn add_claim(game: &mut Game, player_key: &str, category: Category) -> Resul
         return Err(ApiError::conflict("Prize already won"));
     }
 
-    let (player_id, qualifies) = {
+    let at = now_ms();
+    let (player_id, qualifies, response_ms) = {
         let player = game
             .players
             .get(player_key)
             .ok_or_else(|| ApiError::not_found("Player not found"))?;
-        (player.id.clone(), qualifies_player(player, category))
+        (
+            player.id.clone(),
+            qualifies_player(player, category),
+            claim_response_ms(game, player, category, at),
+        )
     };
     if !qualifies {
         return Err(ApiError::bad("Your ticket does not qualify yet"));
@@ -231,7 +316,8 @@ pub fn add_claim(game: &mut Game, player_key: &str, category: Category) -> Resul
         id: random_claim_id(),
         player_id,
         category,
-        at: now_ms(),
+        at,
+        response_ms,
         status: ClaimStatus::Pending,
         reason: None,
     };
@@ -265,7 +351,7 @@ pub fn confirm_winner(game: &mut Game, claim_id: &str) -> Result<(), ApiError> {
     for claim in game.claims.iter_mut() {
         if claim.category == category && claim.status == ClaimStatus::Pending {
             claim.status = ClaimStatus::Rejected;
-            claim.reason = Some("Category already won".to_string());
+            claim.reason = Some(ClaimReason::CategoryAlreadyWon);
         }
     }
 
@@ -307,7 +393,7 @@ pub fn set_categories(game: &mut Game, categories: Categories) -> Result<(), Api
             for claim in game.claims.iter_mut() {
                 if claim.category == category && claim.status == ClaimStatus::Pending {
                     claim.status = ClaimStatus::Rejected;
-                    claim.reason = Some("Category disabled".to_string());
+                    claim.reason = Some(ClaimReason::CategoryDisabled);
                 }
             }
         }
@@ -365,11 +451,12 @@ fn clean_password(raw: &str) -> Result<&str, ApiError> {
     Ok(password)
 }
 
-fn password_in_use(state: &State, hash: &str, except_game_id: Option<&str>) -> bool {
+fn password_in_use(state: &State, password: &str, except_game_id: Option<&str>) -> bool {
     state.games.iter().any(|game| {
         game.status != Status::Finished
             && Some(game.id.as_str()) != except_game_id
-            && auth::hashes_match(&game.password_hash, hash)
+            && !game.password_hash.is_empty()
+            && auth::game_password_matches(password, &game.password_hash)
     })
 }
 
@@ -379,10 +466,11 @@ pub fn create_game<'a>(
     kind: GameKind,
     categories: Categories,
 ) -> Result<&'a mut Game, ApiError> {
-    let hash = auth::hash_password(clean_password(password)?);
-    if password_in_use(state, &hash, None) {
+    let password = clean_password(password)?;
+    if password_in_use(state, password, None) {
         return Err(ApiError::conflict("Password already in use"));
     }
+    let hash = auth::hash_game_password(password);
     let number = state.next_game_number.max(1);
     state.next_game_number = number + 1;
     state.games.push(Game::new(number, kind, categories));
@@ -402,37 +490,20 @@ pub fn set_game_password(state: &mut State, game_id: &str, password: &str) -> Re
             return Err(ApiError::conflict("Game is finished"));
         }
     }
-    let hash = auth::hash_password(clean_password(password)?);
-    if password_in_use(state, &hash, Some(game_id)) {
+    let password = clean_password(password)?;
+    if password_in_use(state, password, Some(game_id)) {
         return Err(ApiError::conflict("Password already in use"));
     }
-    get_game_mut(state, game_id)?.password_hash = hash;
+    get_game_mut(state, game_id)?.password_hash = auth::hash_game_password(password);
     Ok(())
 }
 
-/// If a game that just left `Finished` shares its password with another open
-/// game, drop it so password-only login stays unambiguous.
-pub fn release_conflicting_password(state: &mut State, game_id: &str) {
-    let Some(hash) = state
-        .games
-        .iter()
-        .find(|game| game.id == game_id)
-        .map(|game| game.password_hash.clone())
-    else {
-        return;
-    };
-    if hash.is_empty() {
-        return;
-    }
-    let conflict = state.games.iter().any(|game| {
-        game.id != game_id
-            && game.status != Status::Finished
-            && auth::hashes_match(&game.password_hash, &hash)
-    });
-    if conflict {
-        if let Some(game) = state.games.iter_mut().find(|game| game.id == game_id) {
-            game.password_hash.clear();
-        }
+/// A game that leaves `Finished` must not keep a password that another open game
+/// may already use. Salted Argon2 hashes cannot be compared, so reopening always
+/// clears the password and the admin sets a new one.
+pub fn clear_password_on_reactivate(state: &mut State, game_id: &str) {
+    if let Some(game) = state.games.iter_mut().find(|game| game.id == game_id) {
+        game.password_hash.clear();
     }
 }
 
@@ -473,11 +544,10 @@ pub fn find_login_game<'a>(state: &'a State, provided: &str) -> LoginMatch<'a> {
     if provided.is_empty() {
         return LoginMatch::None;
     }
-    let hash = auth::hash_password(provided);
     for game in &state.games {
         if game.status != Status::Finished
             && !game.password_hash.is_empty()
-            && auth::hashes_match(&game.password_hash, &hash)
+            && auth::game_password_matches(provided, &game.password_hash)
         {
             return LoginMatch::Open(game);
         }
@@ -485,7 +555,7 @@ pub fn find_login_game<'a>(state: &'a State, provided: &str) -> LoginMatch<'a> {
     for game in &state.games {
         if game.status == Status::Finished
             && !game.password_hash.is_empty()
-            && auth::hashes_match(&game.password_hash, &hash)
+            && auth::game_password_matches(provided, &game.password_hash)
         {
             return LoginMatch::Ended;
         }
@@ -500,7 +570,7 @@ fn restore_rejected(game: &mut Game, category: Category) {
         .filter(|claim| {
             claim.category == category
                 && claim.status == ClaimStatus::Rejected
-                && claim.reason.as_deref() == Some("Category already won")
+                && claim.reason == Some(ClaimReason::CategoryAlreadyWon)
                 && player_qualifies(game, &claim.player_id, category)
         })
         .map(|claim| claim.id.clone())
@@ -530,7 +600,7 @@ fn revoke_and_restore(game: &mut Game) {
         if !still_qualifies {
             if let Some(claim) = game.claims.iter_mut().find(|claim| claim.id == winner_id) {
                 claim.status = ClaimStatus::Rejected;
-                claim.reason = Some("Invalidated by undo".to_string());
+                claim.reason = Some(ClaimReason::InvalidatedByUndo);
             }
             cleared.push(category);
         }
@@ -551,7 +621,7 @@ fn revoke_and_restore(game: &mut Game) {
     for id in invalid {
         if let Some(claim) = game.claims.iter_mut().find(|c| c.id == id) {
             claim.status = ClaimStatus::Rejected;
-            claim.reason = Some("No longer qualifies".to_string());
+            claim.reason = Some(ClaimReason::NoLongerQualifies);
         }
     }
 
@@ -611,6 +681,49 @@ mod tests {
         let mut game = Game::new(1, GameKind::Bingo, categories);
         game.started = true;
         game
+    }
+
+    #[test]
+    fn winning_call_is_the_last_pattern_number_called() {
+        let mut game = started_game(Categories::default());
+        let mut ticket = generate_ticket();
+        let top_row: Vec<u8> = (0..5)
+            .map(|c| ticket.grid[0][c].expect("row numbers"))
+            .collect();
+        for (index, number) in top_row.iter().enumerate() {
+            game.called.push(Call {
+                n: *number,
+                at: 1_000 + index as u64 * 1_000,
+            });
+        }
+        ticket.daubs = (0..5).map(|c| (0u8, c as u8)).collect();
+
+        assert_eq!(winning_call_at(&game, &ticket, Category::Row1), Some(5_000));
+        assert_eq!(winning_call_at(&game, &ticket, Category::Row2), None);
+    }
+
+    #[test]
+    fn claim_records_response_time_from_the_winning_call() {
+        let mut game = started_game(Categories::default());
+        let (player, _) = ensure_player(&mut game, "k1", "127.0.0.1", 1);
+        let top_row: Vec<u8> = (0..5)
+            .map(|c| player.tickets[0].grid[0][c].expect("row numbers"))
+            .collect();
+        let winning_at = now_ms().saturating_sub(2_300);
+        for (index, number) in top_row.iter().enumerate() {
+            let at = if index == 4 {
+                winning_at
+            } else {
+                winning_at.saturating_sub(10_000)
+            };
+            game.called.push(Call { n: *number, at });
+        }
+        game.players.get_mut("k1").expect("player").tickets[0].daubs =
+            (0..5).map(|c| (0u8, c as u8)).collect();
+
+        let claim = add_claim(&mut game, "k1", Category::Row1).expect("claim");
+        let response = claim.response_ms.expect("response time is recorded");
+        assert!(response >= 2_300, "response {response} ms");
     }
 
     #[test]
@@ -736,7 +849,7 @@ mod tests {
 
         let claim = add_claim(&mut game, "key", Category::Row1).unwrap();
         confirm_winner(&mut game, &claim.id).unwrap();
-        assert!(game.winners.row1.is_some());
+        assert!(game.winners.get(Category::Row1).is_some());
 
         undo_last_call(&mut game).unwrap();
 
@@ -745,7 +858,7 @@ mod tests {
             4,
             "daubed number was removed"
         );
-        assert!(game.winners.row1.is_none());
+        assert!(game.winners.get(Category::Row1).is_none());
         assert_eq!(
             game.claims
                 .iter()
@@ -784,7 +897,7 @@ mod tests {
         );
 
         clear_winner(&mut game, Category::Row1).unwrap();
-        assert!(game.winners.row1.is_none());
+        assert!(game.winners.get(Category::Row1).is_none());
         for claim in &game.claims {
             assert_eq!(claim.status, ClaimStatus::Pending);
         }
@@ -951,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn reactivated_game_releases_a_reused_password() {
+    fn reactivated_game_clears_its_password() {
         let mut state = State::new();
         let first = create_game(&mut state, "alpha", GameKind::Bingo, Categories::default())
             .unwrap()
@@ -961,7 +1074,7 @@ mod tests {
         create_game(&mut state, "alpha", GameKind::Bingo, Categories::default()).unwrap();
 
         get_game_mut(&mut state, &first).unwrap().status = Status::Active;
-        release_conflicting_password(&mut state, &first);
+        clear_password_on_reactivate(&mut state, &first);
 
         assert!(state.games[0].password_hash.is_empty());
         assert!(!state.games[1].password_hash.is_empty());
@@ -1030,11 +1143,11 @@ mod tests {
     fn status_finishes_only_when_every_enabled_category_is_won() {
         let mut game = started_game(Categories::default());
         game.categories = Categories::from_csv("row1,row2").unwrap();
-        game.winners.row1 = Some("x".to_string());
+        game.winners.set(Category::Row1, Some("x".to_string()));
         recalc_status(&mut game);
         assert_eq!(game.status, Status::Active);
 
-        game.winners.row2 = Some("x".to_string());
+        game.winners.set(Category::Row2, Some("x".to_string()));
         recalc_status(&mut game);
         assert_eq!(game.status, Status::Finished);
     }
@@ -1065,7 +1178,7 @@ mod tests {
             .find(|claim| claim.id == second.id)
             .unwrap();
         assert_eq!(other.status, ClaimStatus::Rejected);
-        assert_eq!(other.reason.as_deref(), Some("Category already won"));
+        assert_eq!(other.reason, Some(ClaimReason::CategoryAlreadyWon));
 
         let error = add_claim(&mut game, "k2", Category::Row1).unwrap_err();
         assert_eq!(error.status.as_u16(), 409);
@@ -1108,6 +1221,17 @@ mod tests {
         assert_eq!(game.status, Status::Active);
         assert!(!game.started);
         assert!(game.password_hash.is_empty());
+    }
+
+    #[test]
+    fn require_active_rejects_finished_games() {
+        let mut game = Game::new(1, GameKind::Bingo, Categories::default());
+        assert!(require_active(&game).is_ok());
+        game.status = Status::Finished;
+        assert_eq!(
+            require_active(&game).unwrap_err().message,
+            "Game is finished"
+        );
     }
 
     #[test]

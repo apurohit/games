@@ -13,10 +13,23 @@ pub mod trivia;
 
 use std::env;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use model::{Categories, State};
+
+/// Lock the game state even if an earlier handler panicked while holding it.
+/// A poison flag tells us a panic happened, not that the state is unusable; the
+/// mutex is still the only way to reach it and every mutation is written whole.
+pub trait LockState {
+    fn lock_state(&self) -> MutexGuard<'_, State>;
+}
+
+impl LockState for Mutex<State> {
+    fn lock_state(&self) -> MutexGuard<'_, State> {
+        self.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+}
 
 pub struct Config {
     pub admin_password: String,
@@ -38,6 +51,7 @@ pub struct AppState {
     pub config: Config,
     pub bank: trivia::QuestionBank,
     pub login_limiter: auth::LoginLimiter,
+    pub writer: store::WriteQueue,
 }
 
 fn env_flag(name: &str) -> bool {
@@ -50,7 +64,7 @@ fn env_flag(name: &str) -> bool {
 pub fn config_from_env() -> Config {
     let admin_password = env::var("ADMIN_PASSWORD").unwrap_or_default();
     if admin_password.is_empty() {
-        eprintln!("FATAL: ADMIN_PASSWORD must be set");
+        tracing::error!("FATAL: ADMIN_PASSWORD must be set");
         std::process::exit(1);
     }
 
@@ -69,7 +83,7 @@ pub fn config_from_env() -> Config {
         Ok(value) if !value.trim().is_empty() => match Categories::from_csv(&value) {
             Ok(categories) => Some(categories),
             Err(err) => {
-                eprintln!("FATAL: invalid CATEGORIES: {err}");
+                tracing::error!(error = %err, "FATAL: invalid CATEGORIES");
                 std::process::exit(1);
             }
         },
@@ -91,5 +105,23 @@ pub fn config_from_env() -> Config {
             .unwrap_or(0)
             .clamp(-1440, 1440),
         login_delay: Duration::from_millis(400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_state_lock_is_recovered() {
+        let state = Mutex::new(State::new());
+        let result = std::panic::catch_unwind(|| {
+            let _guard = state.lock().expect("first lock");
+            panic!("simulate a handler panic");
+        });
+        assert!(result.is_err());
+        assert!(state.is_poisoned());
+        let guard = state.lock_state();
+        assert!(guard.games.is_empty());
     }
 }
