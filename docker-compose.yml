@@ -2,8 +2,12 @@ services:
   bingo:
     build: .
     ports:
-      - "3000:3000"
+      - "${BINGO_BIND_ADDR:-0.0.0.0}:${BINGO_PORT:-3000}:3000"
     env_file: .env
     volumes:
-      - ./data:/data
-    restart: unless-stopped
+      - "${BINGO_DATA_DIR:-bingo-data}:/data"
+    init: true
+    restart: no
+
+volumes:
+  bingo-data:

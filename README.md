@@ -13,11 +13,19 @@ docker compose up --build -d
 - Players: <http://localhost:3000>
 - Admin: <http://localhost:3000/admin>
 
-Game state is written to `/data/state.json` under the host directory `./data` (bind-mounted to `/data` in the container), so restarts resume the open games. Finished and closed games are archived under `/data/games/` and listed under **Past games** in the admin UI. A game is finished once every enabled prize category has a confirmed winner; call next is then blocked until the game is closed.
+Game state is written to `/data/state.json` under `BINGO_DATA_DIR`, which defaults to the Docker-managed `bingo-data` volume, so restarts resume the open games. Finished and closed games are archived under `/data/games/` and listed under **Past games** in the admin UI. A game is finished once every enabled prize category has a confirmed winner; call next is then blocked until the game is closed.
 
-The host directory must be writable by uid 1000 (the container's `bingo` user); create it with `mkdir -p ./data` before the first start.
+Set `BINGO_DATA_DIR` to a host path (for example `./data`) to use a bind mount instead; that directory must be writable by uid 1000 (the container's `bingo` user) and created before the first start. `docker-compose.yml` reads these compose-only variables from `.env`:
 
-`state.json` holds the cookie-signing secret and the open games' password hashes, so the service creates the data directory `0700`, the state file and the archives `0600`, and tightens those modes on every start. Do not widen them: anyone who can read `state.json` can mint an admin cookie.
+| Variable | Default | Meaning |
+|---|---|---|
+| `BINGO_DATA_DIR` | `bingo-data` volume | Host path for a bind mount, or the named volume name. |
+| `BINGO_BIND_ADDR` | `0.0.0.0` | Host interface for the published port; use `127.0.0.1` when Caddy runs on the same host. |
+| `BINGO_PORT` | `3000` | Host port; the container still listens on `PORT`. |
+
+An existing deployment must set `BINGO_DATA_DIR` to its old host path before upgrading, otherwise the app starts with an empty `./data` directory.
+
+`state.json` holds the cookie-signing secret and the open games' password hashes, so the service creates the data directory `0700`, the state file and the archives `0600`, and tightens those modes on every start. Do not widen them: anyone who can read `state.json` can mint an admin cookie. A missing state file starts fresh; an unparseable file is renamed to `state.json.corrupt-<ms>` and starts fresh; any other read error (permissions or I/O) aborts startup instead of overwriting the file.
 
 ## Configuration
 
@@ -32,6 +40,7 @@ The host directory must be writable by uid 1000 (the container's `bingo` user); 
 | `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy so `X-Forwarded-For` is used for the player's IP. |
 | `COOKIE_SECURE` | `false` | Set `true` when served over HTTPS. |
 | `TRIVIA_DAY_OFFSET_MINUTES` | `0` | Minutes to shift the daily trivia no-repeat boundary from UTC. Set `-480` for UTC-08:00 (Pacific midnight), `330` for IST. |
+| `RUST_LOG` | `info` | Console log filter, e.g. `debug`, `info,bingo=debug`, or `warn`. Logs are written to stdout only. |
 
 ### Prize categories
 
@@ -58,11 +67,13 @@ The admin page can toggle categories for a game while it is still in the lobby; 
 
 The public site is <https://bingo.localhost:5151>. Caddy on the edge terminates TLS and forwards plain HTTP to this instance on its internal port; the app itself never sees the public port and builds no absolute URLs, so no hostname configuration is needed. The URL only affects cookies and client-IP handling.
 
-Copy `.env.production.example` to `.env` on the server and fill in the admin password. It sets:
+Copy `.env.production.example` to `.env` on the server, fill in the admin password, and keep `BINGO_DATA_DIR` pointed at the existing data directory. It sets:
 
 ```sh
 TRUST_PROXY=true   # take the player IP from X-Forwarded-For instead of Caddy's address
 COOKIE_SECURE=true # mark session cookies Secure; they are only sent over HTTPS
+BINGO_DATA_DIR=./data
+BINGO_BIND_ADDR=0.0.0.0 # or 127.0.0.1 when Caddy shares the host
 ```
 
 Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app believe `X-Forwarded-For`, so an instance exposed directly lets clients spoof their IP: publish the port only on the interface Caddy dials, or share a Docker network with it.
@@ -74,11 +85,11 @@ Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app be
 - Before starting a game, the admin can force-logout individual players from **Active players**, or choose **Log out all players**. A logged-out browser must enter the game password again and rejoins as a new player.
 - A password identifies exactly one open game, so it must be unique among open games. The admin can change a game's password while it is open; this only affects future logins.
 - A browser session belongs to one game at a time: joining a different game replaces the previous login, and the earlier room keeps that player record. Use another browser or device to play two rooms.
-- If a finished game is reopened (clear a winner or undo a call) and another open game now uses its password, the reopened game's password is cleared so logins stay unambiguous; set a new one from **Games**.
+- Game passwords are stored as salted Argon2id hashes. If a finished game is reopened (clear a winner or undo a call), its password is always cleared so logins stay unambiguous; set a new one from **Games**.
 - Closing a game removes it from the dashboard. A started game is archived first; new logins to a finished game are rejected.
 - Numbers are drawn from 1-75. Columns are B (1-15), I (16-30), N (31-45), G (46-60), O (61-75). The center square is FREE.
 - Prizes: each row, each column, both diagonals, Full House, and Quick 5 / Jaldi 5 (any five marked). The enabled set is configurable (see above). Each enabled prize has one winner, and the game finishes when all are won.
-- Players daub called numbers on their own ticket and claim a prize. The admin sees claims in order and marks the first caller.
+- Players daub called numbers on their own ticket and claim a prize. The admin sees claims in order and marks the first caller. Each claim also records its response time: the delay between the call that completed the winning pattern and the claim, shown in tenths of a second (for example `2.3s`).
 - Admin undo removes the last called number and any daubs of it; winners that no longer qualify are revoked. Clearing a winner lets the admin pick again.
 - Players can enter an optional display name at login; the admin sees it next to the 5-digit player ID in claims and winners. The name is a label only, not an authentication identity.
 - Tickets are tied to the browser session cookie plus the client IP. Clearing cookies or using a different browser creates a new player with new tickets.
@@ -88,6 +99,33 @@ Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app be
 Every game has a unique ID (`G-<started-at-ms>-<suffix>`). When a game finishes, or when the admin closes a started game, a snapshot is written to `<DATA_DIR>/games/<game-id>.json` containing the enabled categories, called numbers, players, claims and winners. Admin → **Past games** lists the archives newest first with the winners, players and game times.
 
 Archives are plain JSON, so they can be backed up or kept alongside `state.json`; they never contain game password hashes. The admin link is at `/admin/past-games`.
+
+## Trivia games
+
+The admin can create a **Trivia** game from the **Games** panel. Trivia games use the same per-game password and lobby flow as bingo, then show the configured categories and difficulties instead of prize categories.
+
+Before starting, choose the categories, difficulties (`easy`, `medium`, `hard`), question count (1-50), whether questions are timed, and the timer length (3-120 seconds). Timed questions are off by default; the timer only auto-reveals the answer, while response elapsed time is recorded and shown in the results either way, to a tenth of a second (for example `2.3s`). Each player answers each question once; the admin reveals the answer and advances. Scores are the count of correct answers, and each question also records the fastest correct answer. The game finishes after the last question and is archived under **Past games** with its scores and per-question results.
+
+By default the app uses the bundled question bank in `public/trivia-questions.json`. To use custom questions, write `<DATA_DIR>/trivia.json` with the same shape:
+
+```json
+{
+  "questions": [
+    {
+      "id": "sci-1",
+      "category": "Science",
+      "difficulty": "easy",
+      "prompt": "Which planet is closest to the Sun?",
+      "choices": ["Venus", "Mercury", "Mars", "Earth"],
+      "answer": 1
+    }
+  ]
+}
+```
+
+`id` must be unique, `category` and `prompt` non-empty, `choices` must contain exactly four non-empty strings, `difficulty` is required, and `answer` is a zero-based index from 0 to 3. If `<DATA_DIR>/trivia.json` exists but cannot be read or parsed, startup fails with the file path instead of silently falling back to the bundled bank. `public/trivia-questions-samples.json` is a 20-question example bank you can copy to `<DATA_DIR>/trivia.json` as a starting point.
+
+Questions already asked on the same trivia day are skipped until the fresh pool is exhausted, so consecutive games do not repeat questions. The day boundary is UTC by default; set `TRIVIA_DAY_OFFSET_MINUTES` (see **Configuration**) to align it with local midnight.
 
 ## Local development
 
@@ -99,4 +137,7 @@ Then open <http://localhost:3000> and <http://localhost:3000/admin>.
 
 ```sh
 cargo test
+npm ci
+npm run lint
+npm test
 ```

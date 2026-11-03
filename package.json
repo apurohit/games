@@ -1,0 +1,11 @@
+{
+  "name": "bingo-frontend",
+  "private": true,
+  "scripts": {
+    "lint": "eslint public/*.js",
+    "test": "node --test tests/js/*.test.mjs"
+  },
+  "devDependencies": {
+    "eslint": "^10.14.0"
+  }
+}
