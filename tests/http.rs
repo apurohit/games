@@ -10,9 +10,9 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::Router;
 use bingo::auth::LoginLimiter;
-use bingo::model::{Categories, State};
+use bingo::model::{Categories, State, Status};
 use bingo::routes::build_router;
-use bingo::{trivia, AppState, Config};
+use bingo::{trivia, AppState, Config, LockState};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -25,6 +25,7 @@ const CLIENT: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALH
 
 struct Server {
     app: Router,
+    state: Arc<AppState>,
     dir: TempDir,
 }
 
@@ -67,14 +68,17 @@ fn server_with_trivia_seed(seed: Option<&str>) -> Server {
         login_delay: Duration::ZERO,
     };
     let bank = trivia::load(dir.path()).expect("bundled trivia seed");
+    let writer = bingo::store::WriteQueue::start(dir.path().to_path_buf());
     let state = Arc::new(AppState {
         state: Mutex::new(State::new()),
         config,
         bank,
         login_limiter: LoginLimiter::new(),
+        writer,
     });
     Server {
-        app: build_router(state),
+        app: build_router(state.clone()),
+        state,
         dir,
     }
 }
@@ -118,6 +122,23 @@ async fn send(app: &Router, request: Request<Body>) -> Reply {
         json: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         text,
     }
+}
+
+fn assert_security_headers(reply: &Reply) {
+    let header = |name: &str| {
+        reply
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+    };
+    assert!(
+        header("content-security-policy").contains("default-src 'self'"),
+        "missing strict CSP"
+    );
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert_eq!(header("referrer-policy"), "no-referrer");
+    assert_eq!(header("x-frame-options"), "DENY");
 }
 
 fn set_cookie(headers: &HeaderMap, name: &str) -> String {
@@ -215,14 +236,31 @@ async fn serves_health_and_static_assets_with_their_content_types() {
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.json, json!({ "ok": true }));
     assert!(reply.content_type().starts_with("application/json"));
+    assert_security_headers(&reply);
 
     let reply = send(&server.app, request("GET", "/", None, &[])).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert!(reply.content_type().starts_with("text/html"));
+    assert_security_headers(&reply);
 
     let reply = send(&server.app, request("GET", "/app.js", None, &[])).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert!(reply.content_type().starts_with("text/javascript"));
+
+    let reply = send(&server.app, request("GET", "/api/meta", None, &[])).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.json["categories"]
+            .as_array()
+            .expect("categories")
+            .len(),
+        14
+    );
+    assert_eq!(reply.json["categories"][0]["key"], "jaldi5");
+    let columns = reply.json["columns"].as_array().expect("columns");
+    assert_eq!(columns.len(), 5);
+    assert_eq!(columns[0], json!({ "letter": "B", "lo": 1 }));
+    assert_eq!(columns[4], json!({ "letter": "O", "lo": 61 }));
 }
 
 #[tokio::test]
@@ -329,6 +367,50 @@ async fn player_joins_gets_a_card_and_stops_at_the_card_limit() {
 }
 
 #[tokio::test]
+async fn player_names_strip_control_characters_and_are_capped() {
+    let server = server();
+    create_bingo_game(&server).await;
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/player/login",
+            Some(json!({ "password": "game-one", "username": "  Ada\nEVIL\tName  " })),
+            &[],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let player = cookie(&reply.headers, "bingo_player");
+    let state = send(&server.app, request("GET", "/api/state", None, &[&player])).await;
+    assert_eq!(state.json["me"]["name"], "AdaEVILName");
+
+    let long = "x".repeat(40);
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/player/login",
+            Some(json!({ "password": "game-one", "username": long })),
+            &[],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let player = cookie(&reply.headers, "bingo_player");
+    let state = send(&server.app, request("GET", "/api/state", None, &[&player])).await;
+    assert_eq!(
+        state.json["me"]["name"]
+            .as_str()
+            .expect("name")
+            .chars()
+            .count(),
+        24
+    );
+}
+
+#[tokio::test]
 async fn daubing_requires_a_started_game_and_a_called_number() {
     let server = server();
     let game_id = create_bingo_game(&server).await;
@@ -424,6 +506,42 @@ async fn daubing_requires_a_started_game_and_a_called_number() {
 }
 
 #[tokio::test]
+async fn daub_is_rejected_after_the_game_is_finished() {
+    let server = server();
+    let game_id = create_bingo_game(&server).await;
+    let player = player_cookie(&server, "ada").await;
+    admin_start(&server, &game_id).await;
+
+    let state = send(&server.app, request("GET", "/api/state", None, &[&player])).await;
+    let ticket_id = state.json["me"]["tickets"][0]["id"]
+        .as_str()
+        .expect("ticket id")
+        .to_string();
+    {
+        let mut state = server.state.state.lock_state();
+        let game = state
+            .games
+            .iter_mut()
+            .find(|game| game.id == game_id)
+            .expect("test game");
+        game.status = Status::Finished;
+    }
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/daub",
+            Some(json!({ "ticketId": ticket_id, "row": 0, "col": 0 })),
+            &[&player],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.text);
+    assert_eq!(reply.json["error"], "Game is finished");
+}
+
+#[tokio::test]
 async fn a_completed_row_can_be_claimed_and_confirmed_by_the_admin() {
     let server = server();
     let game_id = create_bingo_game(&server).await;
@@ -465,6 +583,12 @@ async fn a_completed_row_can_be_claimed_and_confirmed_by_the_admin() {
         .await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
     }
+    let state = send(&server.app, request("GET", "/api/state", None, &[&player])).await;
+    let claimable = state.json["me"]["claimable"].as_array().expect("claimable");
+    assert!(
+        claimable.iter().any(|category| category == "row1"),
+        "server should mark the completed row claimable: {claimable:?}"
+    );
 
     let reply = send(
         &server.app,
@@ -481,6 +605,11 @@ async fn a_completed_row_can_be_claimed_and_confirmed_by_the_admin() {
     assert_eq!(claims.len(), 1);
     assert_eq!(claims[0]["category"], "row1");
     assert_eq!(claims[0]["status"], "pending");
+    assert!(
+        claims[0]["responseMs"].is_u64(),
+        "claim should record a response time: {}",
+        claims[0]
+    );
     let claim_id = claims[0]["id"].as_str().expect("claim id").to_string();
 
     let reply = send(
@@ -675,4 +804,97 @@ async fn trivia_games_do_not_repeat_questions_on_the_same_day() {
     let ids = game_question_ids(&server, &game_id);
     assert_eq!(ids.len(), 2);
     assert!(ids.iter().all(|id| union.contains(id)));
+}
+
+#[tokio::test]
+async fn untimed_trivia_still_records_elapsed_time() {
+    let server = server();
+    let admin = admin_cookie(&server).await;
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/admin/games",
+            Some(json!({ "password": "game-one", "kind": "trivia" })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let game_id = reply.json["selectedId"]
+        .as_str()
+        .expect("selected game id")
+        .to_string();
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/trivia"),
+            Some(json!({
+                "categories": ["Science"],
+                "difficulties": ["easy"],
+                "questionCount": 1,
+                "timed": false,
+                "seconds": 0,
+            })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    admin_start(&server, &game_id).await;
+
+    let player = player_cookie(&server, "ada").await;
+    let state = send(&server.app, request("GET", "/api/state", None, &[&player])).await;
+    assert!(
+        state.json["trivia"]["question"]["endsAt"].is_null(),
+        "untimed questions must not expose an auto-reveal deadline"
+    );
+    let question_index = state.json["trivia"]["question"]["number"]
+        .as_u64()
+        .expect("question number")
+        - 1;
+
+    let bytes = std::fs::read(server.dir.path().join("state.json")).expect("state file");
+    let raw: Value = serde_json::from_slice(&bytes).expect("state json");
+    let answer = raw["games"]
+        .as_array()
+        .expect("games")
+        .iter()
+        .find(|game| game["id"] == json!(game_id))
+        .expect("game in state")["trivia"]["questions"][question_index as usize]["answer"]
+        .as_u64()
+        .expect("answer index");
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/trivia/answer",
+            Some(json!({ "question": question_index, "choice": answer })),
+            &[&player],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/reveal"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+
+    let state = send(&server.app, request("GET", "/api/state", None, &[&player])).await;
+    let answers = state.json["trivia"]["result"]["correctAnswers"]
+        .as_array()
+        .expect("correct answers");
+    assert_eq!(answers.len(), 1);
+    assert!(answers[0]["elapsedMs"].is_u64());
 }

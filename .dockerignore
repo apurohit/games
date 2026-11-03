@@ -1,4 +1,9 @@
 target
 data
 .git
+.github
 .env
+docs
+tests
+README.md
+node_modules
