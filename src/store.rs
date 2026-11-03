@@ -1,10 +1,85 @@
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use crate::model::{now_ms, Categories, Game, GameArchive, State, CATEGORY_SCHEMA};
+
+/// Owner-only mode for the data directory and the archive directory.
+const PRIVATE_DIR_MODE: u32 = 0o700;
+/// Owner-only mode for `state.json` and the game archives.
+const PRIVATE_FILE_MODE: u32 = 0o600;
+
+/// Create a directory only its owner can enter, when it does not exist yet.
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(PRIVATE_DIR_MODE);
+    }
+    builder.create(path)
+}
+
+fn create_private_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(PRIVATE_FILE_MODE);
+    }
+    options.open(path)
+}
+
+/// Tighten the permissions of state written before they were private.
+///
+/// `state.json` holds the session secret and every open game's password hash, so a
+/// file readable by other local accounts is a credential leak. Only Unix has mode
+/// bits; elsewhere this is a no-op.
+pub fn harden_permissions(data_dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let archives = archives_dir(data_dir);
+        let mut targets = vec![(data_dir.to_path_buf(), PRIVATE_DIR_MODE)];
+        if archives.is_dir() {
+            targets.push((archives.clone(), PRIVATE_DIR_MODE));
+        }
+        let state = data_dir.join("state.json");
+        if state.is_file() {
+            targets.push((state, PRIVATE_FILE_MODE));
+        }
+        if let Ok(entries) = fs::read_dir(&archives) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+                    targets.push((path, PRIVATE_FILE_MODE));
+                }
+            }
+        }
+
+        for (path, mode) in targets {
+            let Ok(metadata) = fs::metadata(&path) else {
+                continue;
+            };
+            if metadata.permissions().mode() & 0o777 == mode {
+                continue;
+            }
+            if let Err(err) = fs::set_permissions(&path, fs::Permissions::from_mode(mode)) {
+                eprintln!("could not set mode {mode:o} on {}: {err}", path.display());
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = data_dir;
+}
 
 /// On-disk shape, including the single-game fields used before multi-game rooms.
 #[derive(Deserialize)]
@@ -85,12 +160,12 @@ pub fn load(data_dir: &Path) -> State {
 }
 
 pub fn save(state: &State, data_dir: &Path) -> io::Result<()> {
-    fs::create_dir_all(data_dir)?;
+    create_private_dir(data_dir)?;
     let bytes =
         serde_json::to_vec(state).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     let tmp = data_dir.join("state.json.tmp");
     {
-        let mut file = File::create(&tmp)?;
+        let mut file = create_private_file(&tmp)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
     }
@@ -121,7 +196,7 @@ pub fn is_archived(data_dir: &Path, game_id: &str) -> bool {
 
 pub fn archive_game(game: &Game, categories: &Categories, data_dir: &Path) -> io::Result<()> {
     let dir = archives_dir(data_dir);
-    fs::create_dir_all(&dir)?;
+    create_private_dir(&dir)?;
     let mut archived_game = game.clone();
     archived_game.password_hash.clear();
     let archive = GameArchive {
@@ -134,7 +209,7 @@ pub fn archive_game(game: &Game, categories: &Categories, data_dir: &Path) -> io
     let path = dir.join(archive_name(&game.id));
     let tmp = path.with_extension("json.tmp");
     {
-        let mut file = File::create(&tmp)?;
+        let mut file = create_private_file(&tmp)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
     }
@@ -351,5 +426,52 @@ mod tests {
         assert_eq!(load_archives(&dir).unwrap().len(), 1);
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn state_and_archives_stay_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = std::env::temp_dir().join(format!("bingo-perms-test-{}", random_hex(8)));
+        fs::create_dir_all(&parent).unwrap();
+        let dir = parent.join("data");
+
+        let mut state = State::new();
+        let mut game = Game::new(1, GameKind::Bingo, Categories::default());
+        game.id = "G-1700000000000-abcd".to_string();
+        state.games.push(game);
+        let game = state.games[0].clone();
+
+        save(&state, &dir).unwrap();
+        archive_game(&game, &game.categories, &dir).unwrap();
+
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700, "data directory must be owner-only");
+        assert_eq!(mode(&dir.join("state.json")), 0o600);
+        assert_eq!(mode(&archives_dir(&dir)), 0o700);
+        assert_eq!(
+            mode(&archives_dir(&dir).join(archive_name(&game.id))),
+            0o600
+        );
+
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(dir.join("state.json"), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(
+            archives_dir(&dir).join(archive_name(&game.id)),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+
+        harden_permissions(&dir);
+
+        assert_eq!(mode(&dir), 0o700, "existing data directory is tightened");
+        assert_eq!(mode(&dir.join("state.json")), 0o600);
+        assert_eq!(
+            mode(&archives_dir(&dir).join(archive_name(&game.id))),
+            0o600
+        );
+
+        fs::remove_dir_all(&parent).unwrap();
     }
 }

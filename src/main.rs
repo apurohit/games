@@ -96,13 +96,14 @@ fn resolve_secret(state: &mut State, data_dir: &PathBuf) -> String {
 #[tokio::main]
 async fn main() {
     let mut config = config_from_env();
-    if let Err(err) = std::fs::create_dir_all(&config.data_dir) {
+    if let Err(err) = store::create_private_dir(&config.data_dir) {
         eprintln!(
             "FATAL: could not create data directory {}: {err}",
             config.data_dir.display()
         );
         std::process::exit(1);
     }
+    store::harden_permissions(&config.data_dir);
 
     let mut state = store::load(&config.data_dir);
     for game in &mut state.games {

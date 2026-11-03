@@ -17,6 +17,8 @@ Game state is written to `/data/state.json` under the host directory `./data` (b
 
 The host directory must be writable by uid 1000 (the container's `bingo` user); create it with `mkdir -p ./data` before the first start.
 
+`state.json` holds the cookie-signing secret and the open games' password hashes, so the service creates the data directory `0700`, the state file and the archives `0600`, and tightens those modes on every start. Do not widen them: anyone who can read `state.json` can mint an admin cookie.
+
 ## Configuration
 
 | Variable | Default | Meaning |
