@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -17,6 +19,88 @@ type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Clone)]
 pub struct SessionId(pub String);
+
+/// Login attempts allowed per client address inside one [`LOGIN_WINDOW`].
+pub const LOGIN_ATTEMPTS: u32 = 10;
+/// How long one batch of login attempts lasts before the budget refills.
+pub const LOGIN_WINDOW: Duration = Duration::from_secs(300);
+
+struct Attempts {
+    remaining: u32,
+    reset_at: Instant,
+}
+
+/// Fixed-window limiter for login attempts, keyed by role and client address.
+///
+/// A wrong password costs one attempt; the budget refills when the window ends or
+/// as soon as the same client logs in successfully.
+pub struct LoginLimiter {
+    attempts: u32,
+    window: Duration,
+    entries: Mutex<HashMap<String, Attempts>>,
+}
+
+impl LoginLimiter {
+    pub fn new() -> Self {
+        LoginLimiter::with_policy(LOGIN_ATTEMPTS, LOGIN_WINDOW)
+    }
+
+    pub fn with_policy(attempts: u32, window: Duration) -> Self {
+        LoginLimiter {
+            attempts,
+            window,
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Spend one attempt, or report how many seconds until the window resets.
+    pub fn check(&self, key: &str) -> Result<(), u64> {
+        let now = Instant::now();
+        let mut entries = self.entries.lock().unwrap_or_else(|err| err.into_inner());
+        if entries.len() > 1024 {
+            entries.retain(|_, entry| entry.reset_at > now);
+        }
+        let entry = entries.entry(key.to_string()).or_insert(Attempts {
+            remaining: self.attempts,
+            reset_at: now + self.window,
+        });
+        if entry.reset_at <= now {
+            entry.remaining = self.attempts;
+            entry.reset_at = now + self.window;
+        }
+        if entry.remaining == 0 {
+            let retry_after = entry.reset_at.saturating_duration_since(now).as_secs();
+            return Err(retry_after.max(1));
+        }
+        entry.remaining -= 1;
+        Ok(())
+    }
+
+    /// Forget a key's attempts after a successful login.
+    pub fn clear(&self, key: &str) {
+        let mut entries = self.entries.lock().unwrap_or_else(|err| err.into_inner());
+        entries.remove(key);
+    }
+}
+
+impl Default for LoginLimiter {
+    fn default() -> Self {
+        LoginLimiter::new()
+    }
+}
+
+/// Response for a client that has spent its login attempts.
+pub fn too_many_attempts(retry_after: u64) -> Response {
+    let mut response = ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Too many attempts, try again later",
+    )
+    .into_response();
+    let value = HeaderValue::from_str(&retry_after.to_string())
+        .unwrap_or_else(|_| HeaderValue::from_static("60"));
+    response.headers_mut().insert(header::RETRY_AFTER, value);
+    response
+}
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -271,5 +355,29 @@ mod tests {
         assert!(valid_sid(&random_hex(16)));
         assert!(!valid_sid("ABC"));
         assert!(!valid_sid(&"z".repeat(32)));
+    }
+
+    #[test]
+    fn login_limiter_exhausts_then_resets_on_success() {
+        let limiter = LoginLimiter::with_policy(2, Duration::from_secs(60));
+        assert!(limiter.check("player:10.0.0.1").is_ok());
+        assert!(limiter.check("player:10.0.0.1").is_ok());
+        assert!(limiter.check("player:10.0.0.1").unwrap_err() >= 1);
+        assert!(
+            limiter.check("player:10.0.0.2").is_ok(),
+            "other clients keep their own budget"
+        );
+
+        limiter.clear("player:10.0.0.1");
+        assert!(limiter.check("player:10.0.0.1").is_ok());
+    }
+
+    #[test]
+    fn login_limiter_refills_when_the_window_ends() {
+        let limiter = LoginLimiter::with_policy(1, Duration::from_millis(20));
+        assert!(limiter.check("admin:10.0.0.1").is_ok());
+        assert!(limiter.check("admin:10.0.0.1").is_err());
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(limiter.check("admin:10.0.0.1").is_ok());
     }
 }

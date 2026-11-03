@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, Extension, Path, Query, State as AxumState};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path, Query, State as AxumState};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Json, Redirect, Response};
 use serde::{Deserialize, Serialize};
@@ -814,6 +814,10 @@ async fn player_login(
 ) -> Response {
     let ip = auth::client_ip(&headers, addr, app.config.trust_proxy);
     let key = auth::identity_key(&ip, &sid);
+    let attempts_key = format!("player:{ip}");
+    if let Err(retry_after) = app.login_limiter.check(&attempts_key) {
+        return auth::too_many_attempts(retry_after);
+    }
     let name = body
         .username
         .as_deref()
@@ -831,6 +835,7 @@ async fn player_login(
             return ApiError::new(StatusCode::UNAUTHORIZED, "Wrong password").into_response();
         }
     };
+    app.login_limiter.clear(&attempts_key);
 
     {
         let game = match game::get_game_mut(&mut state, &game_id) {
@@ -877,13 +882,37 @@ async fn player_logout(AxumState(app): AxumState<Arc<AppState>>) -> Response {
     response
 }
 
+/// Delay rejected login responses so guessing costs wall-clock time as well as attempts.
+///
+/// The handler cannot do this itself: it holds the state mutex, and a guard must not
+/// live across an await.
+async fn delay_failed_login(
+    AxumState(app): AxumState<Arc<AppState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let response = next.run(request).await;
+    if response.status() == StatusCode::UNAUTHORIZED {
+        tokio::time::sleep(app.config.login_delay).await;
+    }
+    response
+}
+
 async fn admin_login(
     AxumState(app): AxumState<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<LoginBody>,
 ) -> Response {
+    let ip = auth::client_ip(&headers, addr, app.config.trust_proxy);
+    let attempts_key = format!("admin:{ip}");
+    if let Err(retry_after) = app.login_limiter.check(&attempts_key) {
+        return auth::too_many_attempts(retry_after);
+    }
     if !auth::password_matches(&body.password, &app.config.admin_password) {
         return ApiError::new(StatusCode::UNAUTHORIZED, "Wrong password").into_response();
     }
+    app.login_limiter.clear(&attempts_key);
     let token = auth::issue_token(&app.config.session_secret, "admin", "", 43_200_000);
     let mut response = Json(json!({ "ok": true })).into_response();
     response.headers_mut().append(
@@ -1630,6 +1659,10 @@ async fn admin_logout_all_players(
     )))
 }
 
+/// Largest accepted login body: enough for a password and a display name, small
+/// enough that hashing a request cannot be turned into a CPU amplifier.
+const LOGIN_BODY_LIMIT: usize = 4 * 1024;
+
 pub fn build_router(state: Arc<AppState>) -> axum::Router {
     use axum::routing::{get, post};
 
@@ -1642,14 +1675,30 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
         .route("/admin/past-games", get(past_games_page))
         .route("/past-games.js", get(past_games_js))
         .route("/api/health", get(health))
-        .route("/api/player/login", post(player_login))
+        .route(
+            "/api/player/login",
+            post(player_login)
+                .layer(DefaultBodyLimit::max(LOGIN_BODY_LIMIT))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    delay_failed_login,
+                )),
+        )
         .route("/api/player/logout", post(player_logout))
         .route("/api/state", get(player_state))
         .route("/api/tickets", post(add_ticket))
         .route("/api/daub", post(daub))
         .route("/api/claim", post(claim))
         .route("/api/trivia/answer", post(trivia_answer))
-        .route("/api/admin/login", post(admin_login))
+        .route(
+            "/api/admin/login",
+            post(admin_login)
+                .layer(DefaultBodyLimit::max(LOGIN_BODY_LIMIT))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    delay_failed_login,
+                )),
+        )
         .route("/api/admin/logout", post(admin_logout))
         .route("/api/admin/state", get(admin_state))
         .route("/api/admin/games", post(admin_create_game))

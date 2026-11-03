@@ -10,6 +10,7 @@ use std::env;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use model::{random_hex, Categories, State};
 
@@ -22,12 +23,15 @@ pub struct Config {
     pub cookie_secure: bool,
     pub data_dir: PathBuf,
     pub port: u16,
+    /// Held on every failed login so guessing costs wall-clock time as well as attempts.
+    pub login_delay: Duration,
 }
 
 pub struct AppState {
     pub state: Mutex<State>,
     pub config: Config,
     pub bank: crate::trivia::QuestionBank,
+    pub login_limiter: auth::LoginLimiter,
 }
 
 fn env_flag(name: &str) -> bool {
@@ -75,6 +79,7 @@ fn config_from_env() -> Config {
         cookie_secure: env_flag("COOKIE_SECURE"),
         data_dir,
         port,
+        login_delay: Duration::from_millis(400),
     }
 }
 
@@ -135,6 +140,7 @@ async fn main() {
         state: Mutex::new(state),
         config,
         bank,
+        login_limiter: auth::LoginLimiter::new(),
     });
     let app = routes::build_router(state.clone());
 
