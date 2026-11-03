@@ -27,6 +27,8 @@ pub struct Config {
     pub cookie_secure: bool,
     pub data_dir: PathBuf,
     pub port: u16,
+    /// Minutes to shift the trivia day boundary from UTC (0 = UTC, -480 = UTC-08:00).
+    pub trivia_day_offset: i64,
     /// Held on every failed login so guessing costs wall-clock time as well as attempts.
     pub login_delay: Duration,
 }
@@ -83,6 +85,11 @@ pub fn config_from_env() -> Config {
         cookie_secure: env_flag("COOKIE_SECURE"),
         data_dir,
         port,
+        trivia_day_offset: env::var("TRIVIA_DAY_OFFSET_MINUTES")
+            .ok()
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0)
+            .clamp(-1440, 1440),
         login_delay: Duration::from_millis(400),
     }
 }

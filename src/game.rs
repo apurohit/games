@@ -444,6 +444,15 @@ pub fn get_game_mut<'a>(state: &'a mut State, game_id: &str) -> Result<&'a mut G
         .ok_or_else(|| ApiError::not_found("Game not found"))
 }
 
+pub fn game_kind(state: &State, game_id: &str) -> Result<GameKind, ApiError> {
+    state
+        .games
+        .iter()
+        .find(|game| game.id == game_id)
+        .map(|game| game.kind)
+        .ok_or_else(|| ApiError::not_found("Game not found"))
+}
+
 pub fn take_game(state: &mut State, game_id: &str) -> Result<Game, ApiError> {
     let index = state
         .games

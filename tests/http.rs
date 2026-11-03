@@ -25,7 +25,7 @@ const CLIENT: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALH
 
 struct Server {
     app: Router,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 struct Reply {
@@ -46,7 +46,14 @@ impl Reply {
 }
 
 fn server() -> Server {
+    server_with_trivia_seed(None)
+}
+
+fn server_with_trivia_seed(seed: Option<&str>) -> Server {
     let dir = tempfile::tempdir().expect("temp dir");
+    if let Some(seed) = seed {
+        std::fs::write(dir.path().join("trivia.json"), seed).expect("write trivia seed");
+    }
     let config = Config {
         admin_password: "admin-pass".to_string(),
         session_secret: "test-secret".to_string(),
@@ -56,6 +63,7 @@ fn server() -> Server {
         cookie_secure: false,
         data_dir: dir.path().to_path_buf(),
         port: 0,
+        trivia_day_offset: 0,
         login_delay: Duration::ZERO,
     };
     let bank = trivia::load(dir.path()).expect("bundled trivia seed");
@@ -67,7 +75,7 @@ fn server() -> Server {
     });
     Server {
         app: build_router(state),
-        _dir: dir,
+        dir,
     }
 }
 
@@ -558,4 +566,113 @@ async fn oversized_login_bodies_are_rejected() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+async fn create_trivia_game(server: &Server, password: &str, count: u8) -> String {
+    let admin = admin_cookie(server).await;
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/admin/games",
+            Some(json!({ "password": password, "kind": "trivia" })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let game_id = reply.json["selectedId"]
+        .as_str()
+        .expect("selected game id")
+        .to_string();
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/trivia"),
+            Some(json!({
+                "categories": ["Science"],
+                "difficulties": ["easy"],
+                "questionCount": count,
+                "timed": true,
+                "seconds": 15,
+            })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+
+    admin_start(server, &game_id).await;
+    game_id
+}
+
+fn game_question_ids(server: &Server, game_id: &str) -> Vec<String> {
+    let bytes = std::fs::read(server.dir.path().join("state.json")).expect("state file");
+    let state: Value = serde_json::from_slice(&bytes).expect("state json");
+    let game = state["games"]
+        .as_array()
+        .expect("games")
+        .iter()
+        .find(|game| game["id"] == json!(game_id))
+        .expect("game in state");
+    game["trivia"]["questions"]
+        .as_array()
+        .expect("questions")
+        .iter()
+        .map(|question| question["id"].as_str().expect("question id").to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn trivia_games_do_not_repeat_questions_on_the_same_day() {
+    let questions: Vec<Value> = (0..6)
+        .map(|i| {
+            json!({
+                "id": format!("q{i}"),
+                "category": "Science",
+                "difficulty": "easy",
+                "prompt": format!("P{i}?"),
+                "choices": ["a", "b", "c", "d"],
+                "answer": 0,
+            })
+        })
+        .collect();
+    let seed = json!({ "questions": questions }).to_string();
+    let server = server_with_trivia_seed(Some(&seed));
+
+    let mut sets = Vec::new();
+    for n in 1..=3 {
+        let game_id = create_trivia_game(&server, &format!("trivia-{n}"), 2).await;
+        let ids = game_question_ids(&server, &game_id);
+        assert_eq!(ids.len(), 2);
+        sets.push(ids);
+    }
+
+    for first in 0..sets.len() {
+        for second in (first + 1)..sets.len() {
+            assert!(
+                sets[first].iter().all(|id| !sets[second].contains(id)),
+                "games {} and {} repeat a question",
+                first + 1,
+                second + 1
+            );
+        }
+    }
+    let mut union: Vec<String> = sets.iter().flatten().cloned().collect();
+    union.sort();
+    union.dedup();
+    assert_eq!(
+        union,
+        ["q0", "q1", "q2", "q3", "q4", "q5"]
+            .map(String::from)
+            .to_vec()
+    );
+
+    // Six fresh questions are gone, so a fourth game may repeat but must still start.
+    let game_id = create_trivia_game(&server, "trivia-4", 2).await;
+    let ids = game_question_ids(&server, &game_id);
+    assert_eq!(ids.len(), 2);
+    assert!(ids.iter().all(|id| union.contains(id)));
 }

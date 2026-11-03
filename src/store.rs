@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::model::{now_ms, Categories, Game, GameArchive, State, CATEGORY_SCHEMA};
+use crate::model::{now_ms, Categories, Game, GameArchive, State, TriviaUsage, CATEGORY_SCHEMA};
 
 /// Owner-only mode for the data directory and the archive directory.
 const PRIVATE_DIR_MODE: u32 = 0o700;
@@ -88,6 +88,7 @@ struct RawState {
     secret: String,
     category_schema: u32,
     next_game_number: u32,
+    trivia_usage: TriviaUsage,
     games: Vec<Game>,
     game: Option<Game>,
     categories: Option<Categories>,
@@ -99,6 +100,7 @@ impl Default for RawState {
             secret: String::new(),
             category_schema: 0,
             next_game_number: 0,
+            trivia_usage: TriviaUsage::default(),
             games: Vec::new(),
             game: None,
             categories: None,
@@ -133,6 +135,7 @@ fn migrate(raw: RawState) -> State {
         secret: raw.secret,
         category_schema: CATEGORY_SCHEMA,
         next_game_number,
+        trivia_usage: raw.trivia_usage,
         games,
     }
 }
@@ -424,6 +427,22 @@ mod tests {
 
         archive_game(&state.games[0], &state.games[0].categories, &dir).unwrap();
         assert_eq!(load_archives(&dir).unwrap().len(), 1);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn state_without_trivia_usage_loads() {
+        let dir = std::env::temp_dir().join(format!("bingo-legacy-usage-test-{}", random_hex(8)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("state.json"), r#"{"secret":"s","games":[]}"#).unwrap();
+
+        let state = load(&dir);
+
+        assert_eq!(state.secret, "s");
+        assert!(state.games.is_empty());
+        assert_eq!(state.trivia_usage.day, 0);
+        assert!(state.trivia_usage.used.is_empty());
 
         fs::remove_dir_all(&dir).unwrap();
     }

@@ -11,9 +11,9 @@ use crate::assets;
 use crate::auth::{self, ApiError, SessionId};
 use crate::game;
 use crate::model::{
-    Call, Categories, Category, Claim, Game, GameArchive, GameKind, Player, State as GameState,
-    Status, Ticket, TriviaConfig, TriviaDifficulty, TriviaPhase, CATEGORY_ORDER,
-    TRIVIA_DIFFICULTIES,
+    now_ms, Call, Categories, Category, Claim, Game, GameArchive, GameKind, Player,
+    State as GameState, Status, Ticket, TriviaConfig, TriviaDifficulty, TriviaPhase,
+    CATEGORY_ORDER, TRIVIA_DIFFICULTIES,
 };
 use crate::store;
 use crate::trivia;
@@ -1276,13 +1276,18 @@ async fn admin_start(
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
     let mut state = app.state.lock().expect("state lock");
-    let number = {
-        let game = game::get_game_mut(&mut state, &game_id)?;
-        match game.kind {
-            GameKind::Bingo => game::start_game(game)?,
-            GameKind::Trivia => trivia::start_game(game, &app.bank)?,
+    let number = match game::game_kind(&state, &game_id)? {
+        GameKind::Bingo => {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            game::start_game(game)?;
+            game.number
         }
-        game.number
+        GameKind::Trivia => trivia::start_game(
+            &mut state,
+            &game_id,
+            &app.bank,
+            trivia::day_of(now_ms(), app.config.trivia_day_offset),
+        )?,
     };
     persist(&app, &state)?;
     println!("[bingo] Game started — game {number} ({game_id})");

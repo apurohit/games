@@ -7,9 +7,9 @@ use serde::Deserialize;
 
 use crate::assets;
 use crate::auth::ApiError;
-use crate::game::{recalc_status, require_kind};
+use crate::game::{get_game_mut, recalc_status, require_kind};
 use crate::model::{
-    now_ms, Game, GameKind, TriviaAnswer, TriviaConfig, TriviaDifficulty, TriviaPhase,
+    now_ms, Game, GameKind, State, TriviaAnswer, TriviaConfig, TriviaDifficulty, TriviaPhase,
     TriviaQuestion,
 };
 
@@ -119,18 +119,31 @@ pub fn validate_config(config: &TriviaConfig, bank: &QuestionBank) -> Result<(),
     Ok(())
 }
 
+/// Length of one trivia day.
+pub const DAY_MS: i64 = 86_400_000;
+
+/// The trivia day containing `now_ms`, shifted by `offset_minutes` from UTC
+/// (0 = UTC, 330 = UTC+05:30, -480 = UTC-08:00). `div_euclid` keeps the day number
+/// correct for shifted timestamps before the epoch.
+pub fn day_of(now_ms: u64, offset_minutes: i64) -> i64 {
+    (now_ms as i64 + offset_minutes * 60_000).div_euclid(DAY_MS)
+}
+
 pub fn choose_questions(
     bank: &QuestionBank,
     categories: &[String],
     difficulties: &[TriviaDifficulty],
     count: usize,
+    used: &BTreeSet<String>,
 ) -> Result<Vec<TriviaQuestion>, String> {
     for name in categories {
         if !bank.categories.iter().any(|category| category == name) {
             return Err(format!("unknown trivia category '{name}'"));
         }
     }
-    let mut pool: Vec<TriviaQuestion> = bank
+    let mut fresh = Vec::new();
+    let mut repeats = Vec::new();
+    for question in bank
         .questions
         .iter()
         .filter(|question| categories.contains(&question.category))
@@ -139,30 +152,57 @@ pub fn choose_questions(
                 .difficulty
                 .is_some_and(|difficulty| difficulties.contains(&difficulty))
         })
-        .cloned()
-        .collect();
-    if pool.len() < count {
+    {
+        if used.contains(&question.id) {
+            repeats.push(question.clone());
+        } else {
+            fresh.push(question.clone());
+        }
+    }
+    if fresh.len() + repeats.len() < count {
         return Err("not enough questions for the selected categories".to_string());
     }
-    pool.shuffle(&mut rand::rng());
-    pool.truncate(count);
-    Ok(pool)
+    fresh.shuffle(&mut rand::rng());
+    fresh.truncate(count);
+    if fresh.len() < count {
+        repeats.shuffle(&mut rand::rng());
+        repeats.truncate(count - fresh.len());
+        fresh.extend(repeats);
+    }
+    Ok(fresh)
 }
 
-pub fn start_game(game: &mut Game, bank: &QuestionBank) -> Result<(), ApiError> {
-    require_kind(game, GameKind::Trivia)?;
-    if game.started {
-        return Err(ApiError::conflict("Game already started"));
-    }
-    validate_config(&game.trivia.config, bank).map_err(ApiError::bad)?;
+pub fn start_game(
+    state: &mut State,
+    game_id: &str,
+    bank: &QuestionBank,
+    day: i64,
+) -> Result<u32, ApiError> {
+    let config = {
+        let game = get_game_mut(state, game_id)?;
+        require_kind(game, GameKind::Trivia)?;
+        if game.started {
+            return Err(ApiError::conflict("Game already started"));
+        }
+        validate_config(&game.trivia.config, bank).map_err(ApiError::bad)?;
+        game.trivia.config.clone()
+    };
+
+    state.trivia_usage.start_day(day);
     let questions = choose_questions(
         bank,
-        &game.trivia.config.categories,
-        &game.trivia.config.difficulties,
-        usize::from(game.trivia.config.question_count),
+        &config.categories,
+        &config.difficulties,
+        usize::from(config.question_count),
+        &state.trivia_usage.used,
     )
     .map_err(ApiError::bad)?;
+    state
+        .trivia_usage
+        .used
+        .extend(questions.iter().map(|question| question.id.clone()));
 
+    let game = get_game_mut(state, game_id)?;
     game.trivia.answers = questions.iter().map(|_| BTreeMap::new()).collect();
     game.trivia.questions = questions;
     game.trivia.current = 0;
@@ -171,7 +211,7 @@ pub fn start_game(game: &mut Game, bank: &QuestionBank) -> Result<(), ApiError> 
     game.started = true;
     game.started_at = now_ms();
     recalc_status(game);
-    Ok(())
+    Ok(game.number)
 }
 
 pub fn tick(game: &mut Game) -> bool {
@@ -347,13 +387,24 @@ pub fn total_correct(game: &Game) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Categories, Status, TriviaPhase, TRIVIA_DIFFICULTIES};
+    use crate::model::{Categories, Status, TriviaPhase, TriviaUsage, TRIVIA_DIFFICULTIES};
 
     fn bank() -> QuestionBank {
         parse(assets::TRIVIA_SEED_JSON).unwrap()
     }
 
-    fn trivia_game(bank: &QuestionBank, count: u8) -> Game {
+    fn small_bank(count: usize) -> QuestionBank {
+        let questions: Vec<String> = (0..count)
+            .map(|i| {
+                format!(
+                    r#"{{"id":"q{i}","category":"Science","difficulty":"easy","prompt":"P{i}?","choices":["a","b","c","d"],"answer":0}}"#
+                )
+            })
+            .collect();
+        parse(&format!(r#"{{"questions":[{}]}}"#, questions.join(","))).unwrap()
+    }
+
+    fn trivia_setup(count: u8) -> Game {
         let mut game = Game::new(1, GameKind::Trivia, Categories::default());
         game.trivia.config = TriviaConfig {
             categories: vec!["Science".to_string()],
@@ -362,8 +413,15 @@ mod tests {
             timed: false,
             seconds: 15,
         };
-        start_game(&mut game, bank).unwrap();
         game
+    }
+
+    fn trivia_game(bank: &QuestionBank, count: u8) -> Game {
+        let mut state = State::new();
+        state.games.push(trivia_setup(count));
+        let id = state.games[0].id.clone();
+        start_game(&mut state, &id, bank, 0).unwrap();
+        state.games.pop().unwrap()
     }
 
     #[test]
@@ -398,6 +456,7 @@ mod tests {
             &["Science".to_string()],
             &[TriviaDifficulty::Easy],
             3,
+            &BTreeSet::new(),
         )
         .unwrap();
         assert_eq!(picked.len(), 3);
@@ -416,10 +475,18 @@ mod tests {
             &bank,
             &["Science".to_string()],
             &TRIVIA_DIFFICULTIES,
-            too_many
+            too_many,
+            &BTreeSet::new(),
         )
         .is_err());
-        assert!(choose_questions(&bank, &["Nope".to_string()], &TRIVIA_DIFFICULTIES, 1).is_err());
+        assert!(choose_questions(
+            &bank,
+            &["Nope".to_string()],
+            &TRIVIA_DIFFICULTIES,
+            1,
+            &BTreeSet::new()
+        )
+        .is_err());
         let hard_count = bank
             .questions
             .iter()
@@ -429,9 +496,113 @@ mod tests {
             &bank,
             &["Science".to_string()],
             &[TriviaDifficulty::Hard],
-            hard_count + 1
+            hard_count + 1,
+            &BTreeSet::new(),
         )
         .is_err());
+    }
+
+    #[test]
+    fn choose_questions_skips_questions_used_today() {
+        let bank = small_bank(4);
+        let mut used = BTreeSet::new();
+        let easy = ["Science".to_string()];
+        let difficulties = [TriviaDifficulty::Easy];
+
+        let first: Vec<String> = choose_questions(&bank, &easy, &difficulties, 2, &used)
+            .unwrap()
+            .into_iter()
+            .map(|question| question.id)
+            .collect();
+        assert_eq!(first.len(), 2);
+        used.extend(first.iter().cloned());
+
+        let second: Vec<String> = choose_questions(&bank, &easy, &difficulties, 2, &used)
+            .unwrap()
+            .into_iter()
+            .map(|question| question.id)
+            .collect();
+        assert_eq!(second.len(), 2);
+        assert!(second.iter().all(|id| !first.contains(id)));
+    }
+
+    #[test]
+    fn choose_questions_fills_with_repeats_when_fresh_run_out() {
+        let bank = small_bank(3);
+        let mut used = BTreeSet::new();
+        let easy = ["Science".to_string()];
+        let difficulties = [TriviaDifficulty::Easy];
+
+        let first: Vec<String> = choose_questions(&bank, &easy, &difficulties, 2, &used)
+            .unwrap()
+            .into_iter()
+            .map(|question| question.id)
+            .collect();
+        used.extend(first.iter().cloned());
+
+        let second: Vec<String> = choose_questions(&bank, &easy, &difficulties, 2, &used)
+            .unwrap()
+            .into_iter()
+            .map(|question| question.id)
+            .collect();
+        assert_eq!(second.len(), 2);
+        assert_eq!(second.iter().filter(|id| used.contains(*id)).count(), 1);
+        assert_eq!(second.iter().filter(|id| !used.contains(*id)).count(), 1);
+    }
+
+    #[test]
+    fn day_of_follows_the_offset() {
+        assert_eq!(day_of(86_399_999, 0), 0);
+        assert_eq!(day_of(86_400_000, 0), 1);
+        assert_eq!(day_of(86_399_999, 330), 1);
+        assert_eq!(day_of(115_199_999, -480), 0);
+        assert_eq!(day_of(115_200_000, -480), 1);
+    }
+
+    #[test]
+    fn usage_resets_only_on_a_new_day() {
+        let mut usage = TriviaUsage {
+            day: 7,
+            used: ["q0".to_string()].into_iter().collect(),
+        };
+        usage.start_day(7);
+        assert_eq!(usage.used.len(), 1);
+        usage.start_day(8);
+        assert_eq!(usage.day, 8);
+        assert!(usage.used.is_empty());
+    }
+
+    #[test]
+    fn starting_games_avoids_questions_used_on_the_same_day() {
+        let bank = small_bank(4);
+        let mut state = State::new();
+
+        let start = |state: &mut State, day: i64| -> Vec<String> {
+            state.games.push(trivia_setup(2));
+            let id = state.games.last().unwrap().id.clone();
+            start_game(state, &id, &bank, day).unwrap();
+            state
+                .games
+                .last()
+                .unwrap()
+                .trivia
+                .questions
+                .iter()
+                .map(|question| question.id.clone())
+                .collect()
+        };
+
+        let first = start(&mut state, 100);
+        let second = start(&mut state, 100);
+        assert_eq!(first.len(), 2);
+        assert_eq!(second.len(), 2);
+        assert!(first.iter().all(|id| !second.contains(id)));
+        assert_eq!(state.trivia_usage.used.len(), 4);
+
+        let third = start(&mut state, 101);
+        assert_eq!(third.len(), 2);
+        assert_eq!(state.trivia_usage.day, 101);
+        assert_eq!(state.trivia_usage.used.len(), 2);
     }
 
     #[test]

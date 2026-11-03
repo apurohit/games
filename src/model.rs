@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rand::{Rng, RngExt};
@@ -448,6 +448,26 @@ pub struct TriviaState {
     pub answers: Vec<BTreeMap<String, TriviaAnswer>>,
 }
 
+/// Question ids already dealt on `day`, so consecutive trivia games do not repeat
+/// a question until the fresh pool is exhausted.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TriviaUsage {
+    #[serde(default)]
+    pub day: i64,
+    #[serde(default)]
+    pub used: BTreeSet<String>,
+}
+
+impl TriviaUsage {
+    /// Drop ids recorded on an earlier day before selecting today's questions.
+    pub fn start_day(&mut self, day: i64) {
+        if self.day != day {
+            self.day = day;
+            self.used.clear();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Game {
     pub id: String,
@@ -499,6 +519,8 @@ pub struct State {
     pub category_schema: u32,
     #[serde(default)]
     pub next_game_number: u32,
+    #[serde(default)]
+    pub trivia_usage: TriviaUsage,
     pub games: Vec<Game>,
 }
 
@@ -515,6 +537,7 @@ impl State {
             secret: String::new(),
             category_schema: CATEGORY_SCHEMA,
             next_game_number: 1,
+            trivia_usage: TriviaUsage::default(),
             games: Vec::new(),
         }
     }

@@ -31,6 +31,7 @@ The host directory must be writable by uid 1000 (the container's `bingo` user); 
 | `DATA_DIR` | `data` | Directory for `state.json` and the `games/` archive (Docker image sets `/data`). |
 | `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy so `X-Forwarded-For` is used for the player's IP. |
 | `COOKIE_SECURE` | `false` | Set `true` when served over HTTPS. |
+| `TRIVIA_DAY_OFFSET_MINUTES` | `0` | Minutes to shift the daily trivia no-repeat boundary from UTC. Set `-480` for UTC-08:00 (Pacific midnight), `330` for IST. |
 
 ### Prize categories
 
