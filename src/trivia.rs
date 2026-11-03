@@ -144,7 +144,7 @@ pub fn choose_questions(
     if pool.len() < count {
         return Err("not enough questions for the selected categories".to_string());
     }
-    pool.shuffle(&mut rand::thread_rng());
+    pool.shuffle(&mut rand::rng());
     pool.truncate(count);
     Ok(pool)
 }

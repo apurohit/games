@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use rand::seq::SliceRandom;
+use rand::seq::{IndexedRandom, SliceRandom};
 
 use crate::auth::{self, ApiError};
 use crate::model::{
@@ -18,7 +18,7 @@ pub fn require_kind(game: &Game, kind: GameKind) -> Result<(), ApiError> {
 pub fn generate_ticket() -> Ticket {
     let mut grid = [[None; 5]; 5];
     let ranges = [(1u8, 15u8), (16, 30), (31, 45), (46, 60), (61, 75)];
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
 
     for (c, (lo, hi)) in ranges.iter().copied().enumerate() {
         let mut pool: Vec<u8> = (lo..=hi).collect();
@@ -155,7 +155,7 @@ pub fn call_next(game: &mut Game) -> Result<Call, ApiError> {
         return Err(ApiError::conflict("All numbers have been called"));
     }
     let n = *remaining
-        .choose(&mut rand::thread_rng())
+        .choose(&mut rand::rng())
         .expect("remaining is non-empty");
     let call = Call { n, at: now_ms() };
     game.called.push(call.clone());

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rand::{Rng, RngCore};
+use rand::{Rng, RngExt};
 use serde::{Deserialize, Serialize};
 
 pub fn now_ms() -> u64 {
@@ -13,7 +13,7 @@ pub fn now_ms() -> u64 {
 
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
-    rand::thread_rng().fill_bytes(&mut buf);
+    rand::rng().fill_bytes(&mut buf);
     hex::encode(buf)
 }
 
@@ -30,7 +30,7 @@ pub fn random_claim_id() -> String {
 }
 
 pub fn random_player_id() -> String {
-    rand::thread_rng().gen_range(10_000..100_000).to_string()
+    rand::rng().random_range(10_000..100_000).to_string()
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
