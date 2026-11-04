@@ -25,12 +25,12 @@
   let audioEnabled = false;
   let passwordGameId = null;
   try {
-    selectedId = localStorage.getItem('bingo.selectedGame');
+    selectedId = localStorage.getItem('games.selectedGame');
   } catch (_) {
     // Storage may be unavailable; the server picks the first game.
   }
   try {
-    audioEnabled = localStorage.getItem('bingo.callAudio') === 'true';
+    audioEnabled = localStorage.getItem('games.callAudio') === 'true';
   } catch (_) {
     // Storage may be unavailable; audio stays off.
   }
@@ -500,9 +500,9 @@
     selectedId = next.selectedId || null;
     try {
       if (selectedId) {
-        localStorage.setItem('bingo.selectedGame', selectedId);
+        localStorage.setItem('games.selectedGame', selectedId);
       } else {
-        localStorage.removeItem('bingo.selectedGame');
+        localStorage.removeItem('games.selectedGame');
       }
     } catch (_) {
       // Storage may be unavailable; selection still works for this session.
@@ -634,7 +634,7 @@
   $('call-audio').addEventListener('change', (event) => {
     audioEnabled = event.target.checked;
     try {
-      localStorage.setItem('bingo.callAudio', String(audioEnabled));
+      localStorage.setItem('games.callAudio', String(audioEnabled));
     } catch (_) {
       // Storage may be unavailable; the toggle still works for this session.
     }

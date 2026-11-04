@@ -9,16 +9,16 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::Router;
-use bingo::auth::LoginLimiter;
-use bingo::model::{Categories, State, Status};
-use bingo::routes::build_router;
-use bingo::{trivia, AppState, Config, LockState};
+use games::auth::LoginLimiter;
+use games::model::{Categories, State, Status};
+use games::routes::build_router;
+use games::{trivia, AppState, Config, LockState};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-/// A syntactically valid session id reused by every request, so `bingo_sid` never
+/// A syntactically valid session id reused by every request, so `games_sid` never
 /// rotates and player tokens stay bound to one identity.
 const SID: &str = "0123456789abcdef0123456789abcdef";
 const CLIENT: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 40000);
@@ -68,7 +68,7 @@ fn server_with_trivia_seed(seed: Option<&str>) -> Server {
         login_delay: Duration::ZERO,
     };
     let bank = trivia::load(dir.path()).expect("bundled trivia seed");
-    let writer = bingo::store::WriteQueue::start(dir.path().to_path_buf());
+    let writer = games::store::WriteQueue::start(dir.path().to_path_buf());
     let state = Arc::new(AppState {
         state: Mutex::new(State::new()),
         config,
@@ -84,7 +84,7 @@ fn server_with_trivia_seed(seed: Option<&str>) -> Server {
 }
 
 fn request(method: &str, uri: &str, body: Option<Value>, cookies: &[&str]) -> Request<Body> {
-    let mut cookie = format!("bingo_sid={SID}");
+    let mut cookie = format!("games_sid={SID}");
     for extra in cookies {
         cookie.push_str("; ");
         cookie.push_str(extra);
@@ -176,7 +176,7 @@ async fn admin_cookie(server: &Server) -> String {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK);
-    cookie(&reply.headers, "bingo_admin")
+    cookie(&reply.headers, "games_admin")
 }
 
 async fn create_bingo_game(server: &Server) -> String {
@@ -210,7 +210,7 @@ async fn player_cookie(server: &Server, name: &str) -> String {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
-    cookie(&reply.headers, "bingo_player")
+    cookie(&reply.headers, "games_player")
 }
 
 async fn admin_start(server: &Server, game_id: &str) {
@@ -293,12 +293,12 @@ async fn admin_login_rejects_a_wrong_password_and_sets_a_hardened_cookie() {
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.json, json!({ "ok": true }));
 
-    let flags = set_cookie(&reply.headers, "bingo_admin");
+    let flags = set_cookie(&reply.headers, "games_admin");
     assert!(flags.contains("HttpOnly"), "{flags}");
     assert!(flags.contains("SameSite=Lax"), "{flags}");
     assert!(flags.contains("Max-Age=43200"), "{flags}");
 
-    let admin = cookie(&reply.headers, "bingo_admin");
+    let admin = cookie(&reply.headers, "games_admin");
     let reply = send(&server.app, request("GET", "/api/admin/state", None, &[])).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 
@@ -382,7 +382,7 @@ async fn player_names_strip_control_characters_and_are_capped() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
-    let player = cookie(&reply.headers, "bingo_player");
+    let player = cookie(&reply.headers, "games_player");
     let state = send(&server.app, request("GET", "/api/state", None, &[&player])).await;
     assert_eq!(state.json["me"]["name"], "AdaEVILName");
 
@@ -398,7 +398,7 @@ async fn player_names_strip_control_characters_and_are_capped() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
-    let player = cookie(&reply.headers, "bingo_player");
+    let player = cookie(&reply.headers, "games_player");
     let state = send(&server.app, request("GET", "/api/state", None, &[&player])).await;
     assert_eq!(
         state.json["me"]["name"]

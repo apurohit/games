@@ -20,12 +20,12 @@ FROM debian:trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --uid 1000 --create-home --shell /usr/sbin/nologin bingo \
- && mkdir -p /data && chown bingo:bingo /data
+ && useradd --uid 1000 --create-home --shell /usr/sbin/nologin app \
+ && mkdir -p /data && chown app:app /data
 
-COPY --from=build /src/target/release/bingo /usr/local/bin/bingo
+COPY --from=build /src/target/release/games /usr/local/bin/games
 
-USER bingo
+USER app
 ENV DATA_DIR=/data \
     PORT=3000 \
     RUST_LOG=info
@@ -34,4 +34,4 @@ VOLUME ["/data"]
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PORT}/api/health" || exit 1
-CMD ["bingo"]
+CMD ["games"]

@@ -1,5 +1,5 @@
 {
-  "name": "bingo-frontend",
+  "name": "games-frontend",
   "private": true,
   "scripts": {
     "lint": "eslint public/*.js",

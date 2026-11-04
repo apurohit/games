@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn store_round_trip_preserves_game_state() {
-        let dir = std::env::temp_dir().join(format!("bingo-store-test-{}", random_hex(8)));
+        let dir = std::env::temp_dir().join(format!("games-store-test-{}", random_hex(8)));
         fs::create_dir_all(&dir).unwrap();
 
         let mut state = State::new();
@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn legacy_state_migrates_into_one_room() {
-        let dir = std::env::temp_dir().join(format!("bingo-legacy-test-{}", random_hex(8)));
+        let dir = std::env::temp_dir().join(format!("games-legacy-test-{}", random_hex(8)));
         fs::create_dir_all(&dir).unwrap();
         let legacy = serde_json::json!({
             "secret": "s",
@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn legacy_categories_reset_below_schema_two() {
-        let dir = std::env::temp_dir().join(format!("bingo-legacy-schema-test-{}", random_hex(8)));
+        let dir = std::env::temp_dir().join(format!("games-legacy-schema-test-{}", random_hex(8)));
         fs::create_dir_all(&dir).unwrap();
         let legacy = serde_json::json!({
             "secret": "s",
@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn trivia_game_round_trips() {
-        let dir = std::env::temp_dir().join(format!("bingo-trivia-store-test-{}", random_hex(8)));
+        let dir = std::env::temp_dir().join(format!("games-trivia-store-test-{}", random_hex(8)));
         fs::create_dir_all(&dir).unwrap();
 
         let mut state = State::new();
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn archive_round_trip_and_overwrite() {
-        let dir = std::env::temp_dir().join(format!("bingo-archive-test-{}", random_hex(8)));
+        let dir = std::env::temp_dir().join(format!("games-archive-test-{}", random_hex(8)));
         fs::create_dir_all(&dir).unwrap();
 
         let mut state = State::new();
@@ -507,7 +507,7 @@ mod tests {
 
     #[test]
     fn state_without_trivia_usage_loads() {
-        let dir = std::env::temp_dir().join(format!("bingo-legacy-usage-test-{}", random_hex(8)));
+        let dir = std::env::temp_dir().join(format!("games-legacy-usage-test-{}", random_hex(8)));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("state.json"), r#"{"secret":"s","games":[]}"#).unwrap();
 
@@ -526,7 +526,7 @@ mod tests {
     fn state_and_archives_stay_private() {
         use std::os::unix::fs::PermissionsExt;
 
-        let parent = std::env::temp_dir().join(format!("bingo-perms-test-{}", random_hex(8)));
+        let parent = std::env::temp_dir().join(format!("games-perms-test-{}", random_hex(8)));
         fs::create_dir_all(&parent).unwrap();
         let dir = parent.join("data");
 
@@ -570,7 +570,7 @@ mod tests {
 
     #[test]
     fn missing_state_starts_empty_but_unreadable_state_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("bingo-load-test-{}", random_hex(8)));
+        let dir = std::env::temp_dir().join(format!("games-load-test-{}", random_hex(8)));
         fs::create_dir_all(&dir).unwrap();
 
         let state = load(&dir).expect("missing state loads empty");
@@ -587,7 +587,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_queue_flushes_snapshots_in_order() {
-        let parent = std::env::temp_dir().join(format!("bingo-writer-test-{}", random_hex(8)));
+        let parent = std::env::temp_dir().join(format!("games-writer-test-{}", random_hex(8)));
         fs::create_dir_all(&parent).unwrap();
         let dir = parent.join("data");
         let queue = WriteQueue::start(dir.clone());

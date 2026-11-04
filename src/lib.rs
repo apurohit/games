@@ -1,4 +1,4 @@
-//! Bingo service library.
+//! Games service library.
 //!
 //! The binary in `src/main.rs` is only argument-free startup; everything else lives
 //! here so the HTTP surface can be exercised from `tests/`.

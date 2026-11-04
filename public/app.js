@@ -70,7 +70,7 @@
 
   function restorePlayerName() {
     try {
-      const savedName = localStorage.getItem('bingo.playerName');
+      const savedName = localStorage.getItem('games.playerName');
       if (savedName) $('username').value = savedName;
     } catch (_) {
       // Storage may be unavailable; start with an empty name.
@@ -466,7 +466,7 @@
       });
       if (username) {
         try {
-          localStorage.setItem('bingo.playerName', username);
+          localStorage.setItem('games.playerName', username);
         } catch (_) {
           // Storage may be unavailable; the login still works.
         }

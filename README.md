@@ -1,6 +1,6 @@
-# Bingo
+# Games
 
-A small self-hosted bingo caller: one admin draws numbers, players get a 5x5 ticket and daub only numbers that have been called.
+A self-hosted games server for two game kinds: **Bingo** (one admin draws numbers, players get a 5x5 ticket and daub only numbers that have been called) and **Trivia** (players answer a timed or untimed set of questions). Each game is entered with its own password.
 
 ## Run with Docker
 
@@ -13,17 +13,17 @@ docker compose up --build -d
 - Players: <http://localhost:3000>
 - Admin: <http://localhost:3000/admin>
 
-Game state is written to `/data/state.json` under `BINGO_DATA_DIR`, which defaults to the Docker-managed `bingo-data` volume, so restarts resume the open games. Finished and closed games are archived under `/data/games/` and listed under **Past games** in the admin UI. A game is finished once every enabled prize category has a confirmed winner; call next is then blocked until the game is closed.
+Game state is written to `/data/state.json` under `GAMES_DATA_DIR`, which defaults to the Docker-managed `games-data` volume, so restarts resume the open games. Finished and closed games are archived under `/data/games/` and listed under **Past games** in the admin UI. A game is finished once every enabled prize category has a confirmed winner; call next is then blocked until the game is closed.
 
-Set `BINGO_DATA_DIR` to a host path (for example `./data`) to use a bind mount instead; that directory must be writable by uid 1000 (the container's `bingo` user) and created before the first start. `docker-compose.yml` reads these compose-only variables from `.env`:
+Set `GAMES_DATA_DIR` to a host path (for example `./data`) to use a bind mount instead; that directory must be writable by uid 1000 (the container's `app` user) and created before the first start. `docker-compose.yml` reads these compose-only variables from `.env`:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BINGO_DATA_DIR` | `bingo-data` volume | Host path for a bind mount, or the named volume name. |
-| `BINGO_BIND_ADDR` | `0.0.0.0` | Host interface for the published port; use `127.0.0.1` when Caddy runs on the same host. |
-| `BINGO_PORT` | `3000` | Host port; the container still listens on `PORT`. |
+| `GAMES_DATA_DIR` | `games-data` volume | Host path for a bind mount, or the named volume name. |
+| `GAMES_BIND_ADDR` | `0.0.0.0` | Host interface for the published port; use `127.0.0.1` when Caddy runs on the same host. |
+| `GAMES_PORT` | `3000` | Host port; the container still listens on `PORT`. |
 
-An existing deployment must set `BINGO_DATA_DIR` to its old host path before upgrading, otherwise the app starts with an empty `./data` directory.
+An existing deployment must set `GAMES_DATA_DIR` to its old host path before upgrading, otherwise the app starts with an empty `./data` directory.
 
 `state.json` holds the cookie-signing secret and the open games' password hashes, so the service creates the data directory `0700`, the state file and the archives `0600`, and tightens those modes on every start. Do not widen them: anyone who can read `state.json` can mint an admin cookie. A missing state file starts fresh; an unparseable file is renamed to `state.json.corrupt-<ms>` and starts fresh; any other read error (permissions or I/O) aborts startup instead of overwriting the file.
 
@@ -40,7 +40,7 @@ An existing deployment must set `BINGO_DATA_DIR` to its old host path before upg
 | `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy so `X-Forwarded-For` is used for the player's IP. |
 | `COOKIE_SECURE` | `false` | Set `true` when served over HTTPS. |
 | `TRIVIA_DAY_OFFSET_MINUTES` | `0` | Minutes to shift the daily trivia no-repeat boundary from UTC. Set `-480` for UTC-08:00 (Pacific midnight), `330` for IST. |
-| `RUST_LOG` | `info` | Console log filter, e.g. `debug`, `info,bingo=debug`, or `warn`. Logs are written to stdout only. |
+| `RUST_LOG` | `info` | Console log filter, e.g. `debug`, `info,games=debug`, or `warn`. Logs are written to stdout only. |
 
 ### Prize categories
 
@@ -65,20 +65,20 @@ The admin page can toggle categories for a game while it is still in the lobby; 
 
 ## Production deployment
 
-The public site is <https://bingo.localhost:5151>. Caddy on the edge terminates TLS and forwards plain HTTP to this instance on its internal port; the app itself never sees the public port and builds no absolute URLs, so no hostname configuration is needed. The URL only affects cookies and client-IP handling.
+The public site is <https://games.localhost:5151>. Caddy on the edge terminates TLS and forwards plain HTTP to this instance on its internal port; the app itself never sees the public port and builds no absolute URLs, so no hostname configuration is needed. The URL only affects cookies and client-IP handling.
 
-Copy `.env.production.example` to `.env` on the server, fill in the admin password, and keep `BINGO_DATA_DIR` pointed at the existing data directory. It sets:
+Copy `.env.production.example` to `.env` on the server, fill in the admin password, and keep `GAMES_DATA_DIR` pointed at the existing data directory. It sets:
 
 ```sh
 TRUST_PROXY=true   # take the player IP from X-Forwarded-For instead of Caddy's address
 COOKIE_SECURE=true # mark session cookies Secure; they are only sent over HTTPS
-BINGO_DATA_DIR=./data
-BINGO_BIND_ADDR=0.0.0.0 # or 127.0.0.1 when Caddy shares the host
+GAMES_DATA_DIR=./data
+GAMES_BIND_ADDR=0.0.0.0 # or 127.0.0.1 when Caddy shares the host
 ```
 
-Keep bingo's port reachable only from Caddy. `TRUST_PROXY=true` makes the app believe `X-Forwarded-For`, so an instance exposed directly lets clients spoof their IP: publish the port only on the interface Caddy dials, or share a Docker network with it.
+Keep the games service's port reachable only from Caddy. `TRUST_PROXY=true` makes the app believe `X-Forwarded-For`, so an instance exposed directly lets clients spoof their IP: publish the port only on the interface Caddy dials, or share a Docker network with it.
 
-## Game rules
+## Bingo rules
 
 - The admin creates each game in the **Games** panel with its own password. Creating a game opens a lobby; players who enter that password get one ticket and see "Awaiting new game…" until the admin picks its prize categories and presses Start Game. While the lobby is open, a player can add more cards up to `TICKETS_PER_PLAYER`.
 - Several games can be in progress at once. Each game has its own players, tickets, calls, claims and winners, and the admin selects which game to control from **Games**.

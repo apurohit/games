@@ -20,7 +20,7 @@ pub(super) async fn admin_login(
     let mut response = Json(json!({ "ok": true })).into_response();
     response.headers_mut().append(
         header::SET_COOKIE,
-        auth::cookie_header("bingo_admin", &token, 43_200, app.config.cookie_secure),
+        auth::cookie_header("games_admin", &token, 43_200, app.config.cookie_secure),
     );
     response
 }
@@ -29,7 +29,7 @@ pub(super) async fn admin_logout(AxumState(app): AxumState<Arc<AppState>>) -> Re
     let mut response = Json(json!({ "ok": true })).into_response();
     response.headers_mut().append(
         header::SET_COOKIE,
-        auth::cookie_header("bingo_admin", "", 0, app.config.cookie_secure),
+        auth::cookie_header("games_admin", "", 0, app.config.cookie_secure),
     );
     response
 }

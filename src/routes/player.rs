@@ -58,7 +58,7 @@ pub(super) async fn player_login(
         let mut response = Json(json!({ "ok": true })).into_response();
         response.headers_mut().append(
             header::SET_COOKIE,
-            auth::cookie_header("bingo_player", &token, 2_592_000, app.config.cookie_secure),
+            auth::cookie_header("games_player", &token, 2_592_000, app.config.cookie_secure),
         );
 
         if let Ok((game, player)) = player_in_game(&state, &game_id, &key) {
@@ -85,7 +85,7 @@ pub(super) async fn player_logout(AxumState(app): AxumState<Arc<AppState>>) -> R
     let mut response = Json(json!({ "ok": true })).into_response();
     response.headers_mut().append(
         header::SET_COOKIE,
-        auth::cookie_header("bingo_player", "", 0, app.config.cookie_secure),
+        auth::cookie_header("games_player", "", 0, app.config.cookie_secure),
     );
     response
 }

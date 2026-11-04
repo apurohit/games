@@ -1,13 +1,13 @@
 services:
-  bingo:
+  games:
     build: .
     ports:
-      - "${BINGO_BIND_ADDR:-0.0.0.0}:${BINGO_PORT:-3000}:3000"
+      - "${GAMES_BIND_ADDR:-0.0.0.0}:${GAMES_PORT:-3000}:3000"
     env_file: .env
     volumes:
-      - "${BINGO_DATA_DIR:-bingo-data}:/data"
+      - "${GAMES_DATA_DIR:-games-data}:/data"
     init: true
     restart: no
 
 volumes:
-  bingo-data:
+  games-data:

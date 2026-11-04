@@ -3,8 +3,8 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use bingo::model::{random_hex, State};
-use bingo::{auth, config_from_env, game, model, routes, store, trivia, AppState};
+use games::model::{random_hex, State};
+use games::{auth, config_from_env, game, model, routes, store, trivia, AppState};
 
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -123,7 +123,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    tracing::info!(port = state.config.port, "bingo listening");
+    tracing::info!(port = state.config.port, "games listening");
 
     if let Err(err) = axum::serve(
         listener,

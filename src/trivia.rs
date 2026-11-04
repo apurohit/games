@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn malformed_custom_bank_is_an_error_but_missing_bank_uses_the_seed() {
         let dir =
-            std::env::temp_dir().join(format!("bingo-trivia-load-{}", crate::model::random_hex(8)));
+            std::env::temp_dir().join(format!("games-trivia-load-{}", crate::model::random_hex(8)));
         fs::create_dir_all(&dir).unwrap();
 
         let bank = load(&dir).expect("missing custom bank falls back to the bundled seed");

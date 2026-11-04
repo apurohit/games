@@ -285,7 +285,7 @@ pub fn require_player_key(
     sid: &str,
     ip: &str,
 ) -> Result<(String, String), ApiError> {
-    let token = parse_cookie(headers, "bingo_player").ok_or_else(ApiError::unauth)?;
+    let token = parse_cookie(headers, "games_player").ok_or_else(ApiError::unauth)?;
     let game_id =
         token_subject(&app.config.session_secret, "player", &token).ok_or_else(ApiError::unauth)?;
     let key = identity_key(ip, sid);
@@ -302,7 +302,7 @@ pub fn require_player_key(
 }
 
 pub fn is_admin(app: &AppState, headers: &HeaderMap) -> bool {
-    parse_cookie(headers, "bingo_admin")
+    parse_cookie(headers, "games_admin")
         .map(|token| verify_token(&app.config.session_secret, "admin", "", &token))
         .unwrap_or(false)
 }
@@ -320,7 +320,7 @@ pub async fn session_middleware(
     mut req: Request,
     next: Next,
 ) -> Response {
-    let existing = parse_cookie(req.headers(), "bingo_sid").filter(|sid| valid_sid(sid));
+    let existing = parse_cookie(req.headers(), "games_sid").filter(|sid| valid_sid(sid));
     let generated = existing.is_none();
     let sid = existing.unwrap_or_else(|| random_hex(16));
     req.extensions_mut().insert(SessionId(sid.clone()));
@@ -328,7 +328,7 @@ pub async fn session_middleware(
     if generated {
         response.headers_mut().append(
             header::SET_COOKIE,
-            cookie_header("bingo_sid", &sid, 31_536_000, app.config.cookie_secure),
+            cookie_header("games_sid", &sid, 31_536_000, app.config.cookie_secure),
         );
     }
     response
