@@ -52,6 +52,10 @@ pub(super) async fn past_games_js() -> Response {
     asset("text/javascript; charset=utf-8", assets::PAST_GAMES_JS)
 }
 
+pub(super) async fn robots_txt() -> Response {
+    asset("text/plain; charset=utf-8", assets::ROBOTS_TXT)
+}
+
 pub(super) async fn health() -> Response {
     Json(json!({ "ok": true })).into_response()
 }

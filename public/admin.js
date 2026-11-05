@@ -312,6 +312,29 @@
     return value ? value.charAt(0).toUpperCase() + value.slice(1) : '';
   }
 
+  function selectedDifficulties() {
+    return [...$('trivia-difficulty-toggles').querySelectorAll('input[type=checkbox]')]
+      .filter((input) => input.checked)
+      .map((input) => input.value);
+  }
+
+  function updateCategoryCounts() {
+    const counts = state.triviaCategoryCounts || [];
+    const selected = selectedDifficulties();
+    for (const element of $('trivia-cat-toggles').querySelectorAll('.trivia-count')) {
+      const entry = counts.find((item) => item.name === element.dataset.category);
+      let total = 0;
+      let remaining = 0;
+      for (const row of entry ? entry.difficulties : []) {
+        if (selected.includes(row.difficulty)) {
+          total += row.total;
+          remaining += row.remaining;
+        }
+      }
+      element.textContent = entry ? `(${remaining}/${total})` : '';
+    }
+  }
+
   function renderTriviaSetup(trivia) {
     if (!trivia) return;
     const categories = state.triviaCategories || [];
@@ -319,7 +342,7 @@
     const key = `${categories.join('|')}|${difficulties.join('|')}`;
     if (key !== triviaTogglesKey) {
       $('trivia-cat-toggles').innerHTML = categories.map((name) => (
-        `<label><input type="checkbox" value="${esc(name)}"> ${esc(name)}</label>`
+        `<label><input type="checkbox" value="${esc(name)}"><span class="trivia-count" data-category="${esc(name)}"></span><span class="trivia-name">${esc(name)}</span></label>`
       )).join('');
       $('trivia-difficulty-toggles').innerHTML = difficulties.map((name) => (
         `<label><input type="checkbox" value="${esc(name)}"> ${esc(difficultyLabel(name))}</label>`
@@ -338,6 +361,7 @@
       $('trivia-timed').checked = trivia.config.timed;
       $('trivia-seconds').value = trivia.config.seconds;
     }
+    updateCategoryCounts();
   }
 
   function elapsedLabel(ms) {
@@ -382,6 +406,10 @@
     card.hidden = false;
   }
 
+  function isTrueFalse(question) {
+    return Array.isArray(question.choices) && question.choices.length === 2;
+  }
+
   function renderTriviaConsole(trivia) {
     if (!trivia) return;
     const question = trivia.question;
@@ -403,9 +431,12 @@
     startCountdown('trivia-timer-admin', question.endsAt, trivia.phase === 'answering');
 
     if (revealed && result) {
-      setHtml($('trivia-distribution'), result.counts.map((count, index) => (
-        `<div class="choice ${index === result.correct ? 'correct' : ''}"><span class="choice-letter">${'ABCD'[index]}</span>${esc(question.choices[index])}<span class="count">${count}</span></div>`
-      )).join(''));
+      setHtml($('trivia-distribution'), result.counts.map((count, index) => {
+        const letter = isTrueFalse(question)
+          ? ''
+          : `<span class="choice-letter">${'ABCD'[index]}</span>`;
+        return `<div class="choice ${index === result.correct ? 'correct' : ''}">${letter}${esc(question.choices[index])}<span class="count">${count}</span></div>`;
+      }).join(''));
       const answers = result.correctAnswers || [];
       setHtml($('trivia-quickest'),
         `<div class="muted">${answers.length} correct answer${answers.length === 1 ? '' : 's'} · fastest first</div>${correctAnswerList(answers)}`);
@@ -587,7 +618,10 @@
     $(id).addEventListener('change', () => { triviaDirty = true; });
   }
   $('trivia-cat-toggles').addEventListener('change', () => { triviaDirty = true; });
-  $('trivia-difficulty-toggles').addEventListener('change', () => { triviaDirty = true; });
+  $('trivia-difficulty-toggles').addEventListener('change', () => {
+    triviaDirty = true;
+    updateCategoryCounts();
+  });
 
   function setAllCategories(checked) {
     for (const input of $('trivia-cat-toggles').querySelectorAll('input[type=checkbox]')) {

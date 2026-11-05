@@ -1,8 +1,11 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
 use rand::seq::SliceRandom;
+use rusqlite::{params, params_from_iter, Connection, OpenFlags, ToSql};
 use serde::Deserialize;
 
 use crate::assets;
@@ -10,13 +13,26 @@ use crate::auth::ApiError;
 use crate::game::{get_game_mut, recalc_status, require_kind};
 use crate::model::{
     now_ms, Game, GameKind, State, TriviaAnswer, TriviaConfig, TriviaDifficulty, TriviaPhase,
-    TriviaQuestion,
+    TriviaQuestion, TRIVIA_DIFFICULTIES,
 };
 
-#[derive(Clone, Debug)]
 pub struct QuestionBank {
-    pub questions: Vec<TriviaQuestion>,
+    conn: Mutex<Connection>,
     pub categories: Vec<String>,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct DifficultyCounts {
+    pub difficulty: TriviaDifficulty,
+    pub total: usize,
+    pub remaining: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct CategoryCounts {
+    pub category: String,
+    pub difficulties: Vec<DifficultyCounts>,
 }
 
 #[derive(Deserialize)]
@@ -24,95 +40,475 @@ struct SeedFile {
     questions: Vec<TriviaQuestion>,
 }
 
-fn parse(json: &str) -> Result<QuestionBank, String> {
-    let seed: SeedFile =
+const DB_FILE: &str = "trivia.db";
+
+fn difficulty_name(difficulty: TriviaDifficulty) -> &'static str {
+    match difficulty {
+        TriviaDifficulty::Easy => "easy",
+        TriviaDifficulty::Medium => "medium",
+        TriviaDifficulty::Hard => "hard",
+    }
+}
+
+fn difficulty_from_name(name: &str) -> Result<TriviaDifficulty, String> {
+    match name {
+        "easy" => Ok(TriviaDifficulty::Easy),
+        "medium" => Ok(TriviaDifficulty::Medium),
+        "hard" => Ok(TriviaDifficulty::Hard),
+        other => Err(format!("unknown trivia difficulty '{other}'")),
+    }
+}
+
+fn validate_question(question: &TriviaQuestion) -> Result<(), String> {
+    if question.id.trim().is_empty() {
+        return Err("question id must not be empty".to_string());
+    }
+    if question.category.trim().is_empty() {
+        return Err(format!("question '{}' has no category", question.id));
+    }
+    if question.prompt.trim().is_empty() {
+        return Err(format!("question '{}' has no prompt", question.id));
+    }
+    if question.choices.len() != 2 && question.choices.len() != 4 {
+        return Err(format!(
+            "question '{}' must have 2 (true/false) or 4 (multiple choice) choices",
+            question.id
+        ));
+    }
+    if question
+        .choices
+        .iter()
+        .any(|choice| choice.trim().is_empty())
+    {
+        return Err(format!("question '{}' has an empty choice", question.id));
+    }
+    if usize::from(question.answer) >= question.choices.len() {
+        return Err(format!(
+            "question '{}' has an invalid answer index",
+            question.id
+        ));
+    }
+    Ok(())
+}
+
+fn parse_seed(json: &str) -> Result<Vec<TriviaQuestion>, String> {
+    let mut seed: SeedFile =
         serde_json::from_str(json).map_err(|err| format!("cannot parse questions: {err}"))?;
     if seed.questions.is_empty() {
         return Err("no questions configured".to_string());
     }
 
     let mut ids = BTreeSet::new();
-    let mut categories = BTreeSet::new();
-    for question in &seed.questions {
-        if question.id.trim().is_empty() {
-            return Err("question id must not be empty".to_string());
+    for question in &mut seed.questions {
+        if question.difficulty.is_none() {
+            question.difficulty = Some(TriviaDifficulty::Medium);
         }
+        validate_question(question)?;
         if !ids.insert(question.id.clone()) {
             return Err(format!("duplicate question id '{}'", question.id));
         }
-        if question.category.trim().is_empty() {
-            return Err(format!("question '{}' has no category", question.id));
-        }
-        if question.prompt.trim().is_empty() {
-            return Err(format!("question '{}' has no prompt", question.id));
-        }
-        if question.answer > 3 {
-            return Err(format!(
-                "question '{}' has an invalid answer index",
-                question.id
-            ));
-        }
-        if question.difficulty.is_none() {
-            return Err(format!("question '{}' has no difficulty", question.id));
-        }
-        if question
-            .choices
-            .iter()
-            .any(|choice| choice.trim().is_empty())
-        {
-            return Err(format!("question '{}' has an empty choice", question.id));
-        }
+    }
+    Ok(seed.questions)
+}
+
+#[cfg(test)]
+fn categories_of(questions: &[TriviaQuestion]) -> Vec<String> {
+    let mut categories = BTreeSet::new();
+    for question in questions {
         categories.insert(question.category.clone());
     }
+    categories.into_iter().collect()
+}
 
+fn create_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE questions (
+            id TEXT PRIMARY KEY NOT NULL,
+            category TEXT NOT NULL,
+            difficulty TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            choices TEXT NOT NULL,
+            answer INTEGER NOT NULL
+        );
+        CREATE INDEX questions_category_difficulty ON questions (category, difficulty);",
+    )
+    .map_err(|err| format!("could not create questions table: {err}"))
+}
+
+fn insert_questions(conn: &mut Connection, questions: &[TriviaQuestion]) -> Result<(), String> {
+    let tx = conn
+        .transaction()
+        .map_err(|err| format!("could not start question insert: {err}"))?;
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO questions (id, category, difficulty, prompt, choices, answer)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )
+            .map_err(|err| format!("could not prepare question insert: {err}"))?;
+        for question in questions {
+            let difficulty =
+                difficulty_name(question.difficulty.unwrap_or(TriviaDifficulty::Medium));
+            let choices = serde_json::to_string(&question.choices)
+                .map_err(|err| format!("question '{}' has invalid choices: {err}", question.id))?;
+            stmt.execute(params![
+                question.id,
+                question.category,
+                difficulty,
+                question.prompt,
+                choices,
+                i64::from(question.answer)
+            ])
+            .map_err(|err| format!("could not insert question '{}': {err}", question.id))?;
+        }
+    }
+    tx.commit()
+        .map_err(|err| format!("could not commit questions: {err}"))
+}
+
+fn remove_db_tmp(tmp: &Path) {
+    let _ = fs::remove_file(tmp);
+    let _ = fs::remove_file(format!("{}-journal", tmp.display()));
+}
+
+fn create_db(path: &Path, questions: &[TriviaQuestion]) -> Result<(), String> {
+    let tmp = path.with_file_name(format!("trivia.db.tmp-{}", crate::model::random_hex(8)));
+    let result = (|| -> Result<(), String> {
+        let mut conn = Connection::open(&tmp)
+            .map_err(|err| format!("could not create {}: {err}", path.display()))?;
+        create_schema(&conn)?;
+        insert_questions(&mut conn, questions)?;
+        Ok(())
+    })();
+    if let Err(err) = result {
+        remove_db_tmp(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        remove_db_tmp(&tmp);
+        return Err(format!(
+            "could not move {} to {}: {err}",
+            tmp.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn open_existing(path: &Path) -> Result<QuestionBank, String> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    conn.prepare("SELECT id, category, difficulty, prompt, choices, answer FROM questions LIMIT 0")
+        .map_err(|err| format!("invalid {}: {err}", path.display()))?;
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM questions", [], |row| row.get(0))
+        .map_err(|err| format!("invalid {}: {err}", path.display()))?;
+    let count = usize::try_from(count)
+        .map_err(|_| format!("invalid {}: negative question count", path.display()))?;
+    if count == 0 {
+        return Err("no questions configured".to_string());
+    }
+    let categories: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT category FROM questions ORDER BY category")
+            .map_err(|err| format!("invalid {}: {err}", path.display()))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|err| format!("invalid {}: {err}", path.display()))?;
+        rows.collect::<Result<Vec<String>, _>>()
+            .map_err(|err| format!("invalid {}: {err}", path.display()))?
+    };
     Ok(QuestionBank {
-        questions: seed.questions,
-        categories: categories.into_iter().collect(),
+        conn: Mutex::new(conn),
+        categories,
+        count,
     })
 }
 
 pub fn load(data_dir: &Path) -> Result<QuestionBank, String> {
-    let path = data_dir.join("trivia.json");
+    let path = data_dir.join(DB_FILE);
     if path.exists() {
-        let json = fs::read_to_string(&path)
-            .map_err(|err| format!("could not read {}: {err}", path.display()))?;
-        return parse(&json).map_err(|err| format!("invalid {}: {err}", path.display()));
+        return open_existing(&path);
     }
-    parse(assets::TRIVIA_SEED_JSON).map_err(|err| format!("bundled trivia seed: {err}"))
+
+    let seed_path = data_dir.join("trivia.json");
+    let (json, label) = if seed_path.exists() {
+        (
+            fs::read_to_string(&seed_path)
+                .map_err(|err| format!("could not read {}: {err}", seed_path.display()))?,
+            seed_path.display().to_string(),
+        )
+    } else {
+        (
+            assets::TRIVIA_SEED_JSON.to_string(),
+            "bundled trivia seed".to_string(),
+        )
+    };
+    let questions = parse_seed(&json).map_err(|err| format!("invalid {label}: {err}"))?;
+    create_db(&path, &questions)?;
+    tracing::info!(
+        path = %path.display(),
+        questions = questions.len(),
+        "created trivia database"
+    );
+    open_existing(&path)
 }
 
-pub fn validate_config(config: &TriviaConfig, bank: &QuestionBank) -> Result<(), String> {
-    if config.categories.is_empty() {
-        return Err("Select at least one category".to_string());
+fn in_clause(count: usize) -> String {
+    vec!["?"; count].join(",")
+}
+
+fn filter_clause(categories: &[String], difficulties: &[TriviaDifficulty]) -> String {
+    format!(
+        "category IN ({}) AND difficulty IN ({})",
+        in_clause(categories.len()),
+        in_clause(difficulties.len())
+    )
+}
+
+impl QuestionBank {
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
-    for name in &config.categories {
-        if !bank.categories.iter().any(|category| category == name) {
-            return Err(format!("unknown trivia category '{name}'"));
+
+    pub fn count_matching(
+        &self,
+        categories: &[String],
+        difficulties: &[TriviaDifficulty],
+    ) -> Result<usize, String> {
+        if categories.is_empty() || difficulties.is_empty() {
+            return Ok(0);
         }
+        let conn = self.conn();
+        let sql = format!(
+            "SELECT COUNT(*) FROM questions WHERE {}",
+            filter_clause(categories, difficulties)
+        );
+        let slugs: Vec<&'static str> = difficulties
+            .iter()
+            .map(|difficulty| difficulty_name(*difficulty))
+            .collect();
+        let mut bindings: Vec<&dyn ToSql> = categories
+            .iter()
+            .map(|category| category as &dyn ToSql)
+            .collect();
+        bindings.extend(slugs.iter().map(|slug| slug as &dyn ToSql));
+        let count: i64 = conn
+            .query_row(&sql, params_from_iter(bindings), |row| row.get(0))
+            .map_err(|err| format!("could not count questions: {err}"))?;
+        usize::try_from(count).map_err(|_| "negative question count".to_string())
     }
-    if config.difficulties.is_empty() {
-        return Err("Select at least one difficulty".to_string());
+
+    /// Total and not-yet-dealt counts for every category, split by difficulty.
+    pub fn category_counts(&self, used: &BTreeSet<String>) -> Result<Vec<CategoryCounts>, String> {
+        let conn = self.conn();
+        let (remaining, bindings): (String, Vec<&dyn ToSql>) = if used.is_empty() {
+            ("COUNT(*)".to_string(), Vec::new())
+        } else {
+            (
+                format!(
+                    "SUM(CASE WHEN id IN ({}) THEN 0 ELSE 1 END)",
+                    in_clause(used.len())
+                ),
+                used.iter().map(|id| id as &dyn ToSql).collect(),
+            )
+        };
+        let sql = format!(
+            "SELECT category, difficulty, COUNT(*), {remaining}
+             FROM questions GROUP BY category, difficulty
+             ORDER BY category, difficulty"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|err| format!("could not count questions: {err}"))?;
+        let rows = stmt
+            .query_map(params_from_iter(bindings), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(|err| format!("could not count questions: {err}"))?;
+
+        let mut by_category: BTreeMap<String, BTreeMap<TriviaDifficulty, (usize, usize)>> =
+            BTreeMap::new();
+        for row in rows {
+            let (category, difficulty, total, remaining) =
+                row.map_err(|err| format!("could not read question counts: {err}"))?;
+            let difficulty = difficulty_from_name(&difficulty)?;
+            let total =
+                usize::try_from(total).map_err(|_| "negative question count".to_string())?;
+            let remaining =
+                usize::try_from(remaining).map_err(|_| "negative question count".to_string())?;
+            by_category
+                .entry(category)
+                .or_default()
+                .insert(difficulty, (total, remaining));
+        }
+
+        Ok(self
+            .categories
+            .iter()
+            .map(|category| {
+                let counts = by_category.remove(category).unwrap_or_default();
+                CategoryCounts {
+                    category: category.clone(),
+                    difficulties: TRIVIA_DIFFICULTIES
+                        .iter()
+                        .map(|difficulty| {
+                            let (total, remaining) =
+                                counts.get(difficulty).copied().unwrap_or((0, 0));
+                            DifficultyCounts {
+                                difficulty: *difficulty,
+                                total,
+                                remaining,
+                            }
+                        })
+                        .collect(),
+                }
+            })
+            .collect())
     }
-    if config.question_count == 0 || config.question_count > 50 {
-        return Err("Question count must be between 1 and 50".to_string());
+
+    fn matching_questions(
+        &self,
+        categories: &[String],
+        difficulties: &[TriviaDifficulty],
+    ) -> Result<Vec<TriviaQuestion>, String> {
+        if categories.is_empty() || difficulties.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn();
+        let sql = format!(
+            "SELECT id, category, difficulty, prompt, choices, answer
+             FROM questions WHERE {} ORDER BY id",
+            filter_clause(categories, difficulties)
+        );
+        let slugs: Vec<&'static str> = difficulties
+            .iter()
+            .map(|difficulty| difficulty_name(*difficulty))
+            .collect();
+        let mut bindings: Vec<&dyn ToSql> = categories
+            .iter()
+            .map(|category| category as &dyn ToSql)
+            .collect();
+        bindings.extend(slugs.iter().map(|slug| slug as &dyn ToSql));
+
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|err| format!("could not query questions: {err}"))?;
+        let rows = stmt
+            .query_map(params_from_iter(bindings), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(|err| format!("could not query questions: {err}"))?;
+
+        let mut questions = Vec::new();
+        for row in rows {
+            let (id, category, difficulty, prompt, choices, answer) =
+                row.map_err(|err| format!("could not read question: {err}"))?;
+            let choices: Vec<String> = serde_json::from_str(&choices)
+                .map_err(|err| format!("question '{id}' has invalid choices: {err}"))?;
+            let difficulty = difficulty_from_name(&difficulty)?;
+            let answer = u8::try_from(answer)
+                .map_err(|_| format!("question '{id}' has an invalid answer index"))?;
+            let question = TriviaQuestion {
+                id,
+                category,
+                difficulty: Some(difficulty),
+                prompt,
+                choices,
+                answer,
+            };
+            validate_question(&question)?;
+            questions.push(question);
+        }
+        Ok(questions)
     }
-    if config.timed && !(3..=120).contains(&config.seconds) {
-        return Err("Timer must be between 3 and 120 seconds".to_string());
+
+    pub fn choose_questions(
+        &self,
+        categories: &[String],
+        difficulties: &[TriviaDifficulty],
+        count: usize,
+        used: &BTreeSet<String>,
+    ) -> Result<Vec<TriviaQuestion>, String> {
+        for name in categories {
+            if !self.categories.iter().any(|category| category == name) {
+                return Err(format!("unknown trivia category '{name}'"));
+            }
+        }
+        let mut fresh = Vec::new();
+        let mut repeats = Vec::new();
+        for question in self.matching_questions(categories, difficulties)? {
+            if used.contains(&question.id) {
+                repeats.push(question);
+            } else {
+                fresh.push(question);
+            }
+        }
+        if fresh.len() + repeats.len() < count {
+            return Err("not enough questions for the selected categories".to_string());
+        }
+        fresh.shuffle(&mut rand::rng());
+        fresh.truncate(count);
+        if fresh.len() < count {
+            repeats.shuffle(&mut rand::rng());
+            repeats.truncate(count - fresh.len());
+            fresh.extend(repeats);
+        }
+        Ok(fresh)
     }
-    let available = bank
-        .questions
-        .iter()
-        .filter(|question| config.categories.contains(&question.category))
-        .filter(|question| {
-            question
-                .difficulty
-                .is_some_and(|difficulty| config.difficulties.contains(&difficulty))
+
+    pub fn validate_config(&self, config: &TriviaConfig) -> Result<(), String> {
+        if config.categories.is_empty() {
+            return Err("Select at least one category".to_string());
+        }
+        for name in &config.categories {
+            if !self.categories.iter().any(|category| category == name) {
+                return Err(format!("unknown trivia category '{name}'"));
+            }
+        }
+        if config.difficulties.is_empty() {
+            return Err("Select at least one difficulty".to_string());
+        }
+        if config.question_count == 0 || config.question_count > 50 {
+            return Err("Question count must be between 1 and 50".to_string());
+        }
+        if config.timed && !(3..=120).contains(&config.seconds) {
+            return Err("Timer must be between 3 and 120 seconds".to_string());
+        }
+        let available = self.count_matching(&config.categories, &config.difficulties)?;
+        if available < usize::from(config.question_count) {
+            return Err("not enough questions for the selected categories".to_string());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn from_json(json: &str) -> Result<QuestionBank, String> {
+        let questions = parse_seed(json)?;
+        let mut conn = Connection::open_in_memory()
+            .map_err(|err| format!("could not open in-memory database: {err}"))?;
+        create_schema(&conn)?;
+        insert_questions(&mut conn, &questions)?;
+        Ok(QuestionBank {
+            conn: Mutex::new(conn),
+            categories: categories_of(&questions),
+            count: questions.len(),
         })
-        .count();
-    if available < usize::from(config.question_count) {
-        return Err("not enough questions for the selected categories".to_string());
     }
-    Ok(())
 }
 
 /// Length of one trivia day.
@@ -125,47 +521,15 @@ pub fn day_of(now_ms: u64, offset_minutes: i64) -> i64 {
     (now_ms as i64 + offset_minutes * 60_000).div_euclid(DAY_MS)
 }
 
-pub fn choose_questions(
-    bank: &QuestionBank,
-    categories: &[String],
-    difficulties: &[TriviaDifficulty],
-    count: usize,
-    used: &BTreeSet<String>,
-) -> Result<Vec<TriviaQuestion>, String> {
-    for name in categories {
-        if !bank.categories.iter().any(|category| category == name) {
-            return Err(format!("unknown trivia category '{name}'"));
-        }
+/// Question ids already dealt on the current trivia day. `TriviaUsage` is only
+/// reset when a game starts, so usage from an earlier day must not count as
+/// remaining when the admin is still setting up the first game of the day.
+pub fn used_today<'a>(state: &'a State, offset_minutes: i64) -> Cow<'a, BTreeSet<String>> {
+    if state.trivia_usage.day == day_of(now_ms(), offset_minutes) {
+        Cow::Borrowed(&state.trivia_usage.used)
+    } else {
+        Cow::Owned(BTreeSet::new())
     }
-    let mut fresh = Vec::new();
-    let mut repeats = Vec::new();
-    for question in bank
-        .questions
-        .iter()
-        .filter(|question| categories.contains(&question.category))
-        .filter(|question| {
-            question
-                .difficulty
-                .is_some_and(|difficulty| difficulties.contains(&difficulty))
-        })
-    {
-        if used.contains(&question.id) {
-            repeats.push(question.clone());
-        } else {
-            fresh.push(question.clone());
-        }
-    }
-    if fresh.len() + repeats.len() < count {
-        return Err("not enough questions for the selected categories".to_string());
-    }
-    fresh.shuffle(&mut rand::rng());
-    fresh.truncate(count);
-    if fresh.len() < count {
-        repeats.shuffle(&mut rand::rng());
-        repeats.truncate(count - fresh.len());
-        fresh.extend(repeats);
-    }
-    Ok(fresh)
 }
 
 pub fn start_game(
@@ -180,19 +544,20 @@ pub fn start_game(
         if game.started {
             return Err(ApiError::conflict("Game already started"));
         }
-        validate_config(&game.trivia.config, bank).map_err(ApiError::bad)?;
+        bank.validate_config(&game.trivia.config)
+            .map_err(ApiError::bad)?;
         game.trivia.config.clone()
     };
 
     state.trivia_usage.start_day(day);
-    let questions = choose_questions(
-        bank,
-        &config.categories,
-        &config.difficulties,
-        usize::from(config.question_count),
-        &state.trivia_usage.used,
-    )
-    .map_err(ApiError::bad)?;
+    let questions = bank
+        .choose_questions(
+            &config.categories,
+            &config.difficulties,
+            usize::from(config.question_count),
+            &state.trivia_usage.used,
+        )
+        .map_err(ApiError::bad)?;
     state
         .trivia_usage
         .used
@@ -249,7 +614,13 @@ pub fn answer(
     if question != game.trivia.current {
         return Err(ApiError::conflict("That question is not open"));
     }
-    if choice > 3 {
+    let choice_count = game
+        .trivia
+        .questions
+        .get(game.trivia.current)
+        .map(|question| question.choices.len())
+        .unwrap_or(0);
+    if usize::from(choice) >= choice_count {
         return Err(ApiError::bad("Invalid choice"));
     }
     if !game.players.contains_key(player_key) {
@@ -310,13 +681,19 @@ pub fn set_config(
             "Configuration is locked once the game has started",
         ));
     }
-    validate_config(&config, bank).map_err(ApiError::bad)?;
+    bank.validate_config(&config).map_err(ApiError::bad)?;
     game.trivia.config = config;
     Ok(())
 }
 
-pub fn counts(game: &Game) -> [usize; 4] {
-    let mut counts = [0usize; 4];
+pub fn counts(game: &Game) -> Vec<usize> {
+    let choice_count = game
+        .trivia
+        .questions
+        .get(game.trivia.current)
+        .map(|question| question.choices.len())
+        .unwrap_or(0);
+    let mut counts = vec![0usize; choice_count];
     if let Some(answers) = game.trivia.answers.get(game.trivia.current) {
         for answer in answers.values() {
             if let Some(slot) = counts.get_mut(usize::from(answer.choice)) {
@@ -386,7 +763,7 @@ mod tests {
     use crate::model::{Categories, Status, TriviaPhase, TriviaUsage, TRIVIA_DIFFICULTIES};
 
     fn bank() -> QuestionBank {
-        parse(assets::TRIVIA_SEED_JSON).unwrap()
+        QuestionBank::from_json(assets::TRIVIA_SEED_JSON).unwrap()
     }
 
     fn small_bank(count: usize) -> QuestionBank {
@@ -397,7 +774,16 @@ mod tests {
                 )
             })
             .collect();
-        parse(&format!(r#"{{"questions":[{}]}}"#, questions.join(","))).unwrap()
+        QuestionBank::from_json(&format!(r#"{{"questions":[{}]}}"#, questions.join(","))).unwrap()
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "games-trivia-{tag}-{}",
+            crate::model::random_hex(8)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     fn trivia_setup(count: u8) -> Game {
@@ -423,41 +809,113 @@ mod tests {
     #[test]
     fn bundled_seed_parses() {
         let bank = bank();
-        assert!(!bank.questions.is_empty());
+        assert_eq!(bank.count, 2982);
         assert!(bank.categories.contains(&"Science".to_string()));
     }
 
     #[test]
-    fn malformed_custom_bank_is_an_error_but_missing_bank_uses_the_seed() {
-        let dir =
-            std::env::temp_dir().join(format!("games-trivia-load-{}", crate::model::random_hex(8)));
-        fs::create_dir_all(&dir).unwrap();
-
+    fn missing_bank_is_converted_but_existing_database_is_used_as_is() {
+        let dir = temp_dir("load");
         let bank = load(&dir).expect("missing custom bank falls back to the bundled seed");
-        assert!(!bank.questions.is_empty());
+        let count = bank.count;
+        assert_eq!(count, 2982);
+        assert!(dir.join(DB_FILE).exists());
+        assert!(
+            fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .all(|entry| !entry.file_name().to_string_lossy().contains(".tmp-")),
+            "conversion must not leave temporary files"
+        );
 
         fs::write(dir.join("trivia.json"), r#"{"questions":["broken"]}"#).unwrap();
-        let err = load(&dir).expect_err("malformed custom bank must fail startup");
-        assert!(err.contains("trivia.json"), "{err}");
+        let bank = load(&dir).expect("existing database is used as-is");
+        assert_eq!(bank.count, count);
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn malformed_custom_bank_fails_when_no_database_exists() {
+        let dir = temp_dir("bad-json");
+        fs::write(dir.join("trivia.json"), r#"{"questions":["broken"]}"#).unwrap();
+        let err = load(&dir)
+            .err()
+            .expect("malformed custom bank must fail startup");
+        assert!(err.contains("trivia.json"), "{err}");
+        assert!(!dir.join(DB_FILE).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_database_is_rejected_instead_of_rebuilt() {
+        let dir = temp_dir("corrupt");
+        fs::write(dir.join(DB_FILE), "not a database").unwrap();
+        fs::write(
+            dir.join("trivia.json"),
+            r#"{"questions":[{"id":"a","category":"C","difficulty":"easy","prompt":"P","choices":["1","2","3","4"],"answer":0}]}"#,
+        )
+        .unwrap();
+        let err = load(&dir)
+            .err()
+            .expect("corrupt database must fail startup");
+        assert!(err.contains("trivia.db"), "{err}");
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn parse_rejects_malformed() {
         let missing_difficulty = r#"{"questions":[{"id":"a","category":"C","prompt":"P","choices":["1","2","3","4"],"answer":0}]}"#;
-        assert!(parse(missing_difficulty).is_err());
+        let bank = QuestionBank::from_json(missing_difficulty).unwrap();
+        assert_eq!(
+            bank.count_matching(&["C".to_string()], &[TriviaDifficulty::Medium])
+                .unwrap(),
+            1
+        );
 
         let three_choices = r#"{"questions":[{"id":"a","category":"C","difficulty":"easy","prompt":"P","choices":["1","2","3"],"answer":0}]}"#;
-        assert!(parse(three_choices).is_err());
+        assert!(QuestionBank::from_json(three_choices).is_err());
+
+        let five_choices = r#"{"questions":[{"id":"a","category":"C","difficulty":"easy","prompt":"P","choices":["1","2","3","4","5"],"answer":0}]}"#;
+        assert!(QuestionBank::from_json(five_choices).is_err());
 
         let duplicate = r#"{"questions":[
             {"id":"a","category":"C","difficulty":"easy","prompt":"P","choices":["1","2","3","4"],"answer":0},
             {"id":"a","category":"C","difficulty":"hard","prompt":"Q","choices":["1","2","3","4"],"answer":1}]}"#;
-        assert!(parse(duplicate).is_err());
+        assert!(QuestionBank::from_json(duplicate).is_err());
 
         let bad_answer = r#"{"questions":[{"id":"a","category":"C","difficulty":"easy","prompt":"P","choices":["1","2","3","4"],"answer":4}]}"#;
-        assert!(parse(bad_answer).is_err());
+        assert!(QuestionBank::from_json(bad_answer).is_err());
+    }
+
+    #[test]
+    fn two_choice_questions_are_valid_and_reject_out_of_range_choices() {
+        let bank = QuestionBank::from_json(
+            r#"{"questions":[{"id":"tf","category":"Science","difficulty":"easy","prompt":"Sun is a star","choices":["True","False"],"answer":0}]}"#,
+        )
+        .unwrap();
+        let mut game = trivia_game(&bank, 1);
+        game.players.insert(
+            "other".to_string(),
+            crate::model::Player {
+                id: "11111".to_string(),
+                name: Some("Other".to_string()),
+                ip: "127.0.0.1".to_string(),
+                created_at: 0,
+                tickets: Vec::new(),
+            },
+        );
+        assert_eq!(game.trivia.questions[0].choices.len(), 2);
+        answer(&mut game, "other", 0, 0).unwrap();
+        assert_eq!(
+            answer(&mut game, "other", 0, 1).unwrap_err().message,
+            "You already answered"
+        );
+        assert_eq!(
+            answer(&mut game, "other", 0, 2).unwrap_err().message,
+            "Invalid choice"
+        );
+        assert_eq!(counts(&game).len(), 2);
     }
 
     #[test]
@@ -470,22 +928,22 @@ mod tests {
             timed: false,
             seconds: 0,
         };
-        assert!(validate_config(&config, &bank).is_ok());
+        assert!(bank.validate_config(&config).is_ok());
         config.timed = true;
-        assert!(validate_config(&config, &bank).is_err());
+        assert!(bank.validate_config(&config).is_err());
     }
 
     #[test]
     fn choose_questions_respects_category_difficulty_and_count() {
         let bank = bank();
-        let picked = choose_questions(
-            &bank,
-            &["Science".to_string()],
-            &[TriviaDifficulty::Easy],
-            3,
-            &BTreeSet::new(),
-        )
-        .unwrap();
+        let picked = bank
+            .choose_questions(
+                &["Science".to_string()],
+                &[TriviaDifficulty::Easy],
+                3,
+                &BTreeSet::new(),
+            )
+            .unwrap();
         assert_eq!(picked.len(), 3);
         assert!(picked.iter().all(|question| {
             question.category == "Science" && question.difficulty == Some(TriviaDifficulty::Easy)
@@ -497,36 +955,34 @@ mod tests {
     #[test]
     fn choose_questions_errors_when_short() {
         let bank = bank();
-        let too_many = bank.questions.len() + 1;
-        assert!(choose_questions(
-            &bank,
-            &["Science".to_string()],
-            &TRIVIA_DIFFICULTIES,
-            too_many,
-            &BTreeSet::new(),
-        )
-        .is_err());
-        assert!(choose_questions(
-            &bank,
-            &["Nope".to_string()],
-            &TRIVIA_DIFFICULTIES,
-            1,
-            &BTreeSet::new()
-        )
-        .is_err());
+        let too_many = bank.count + 1;
+        assert!(bank
+            .choose_questions(
+                &["Science".to_string()],
+                &TRIVIA_DIFFICULTIES,
+                too_many,
+                &BTreeSet::new(),
+            )
+            .is_err());
+        assert!(bank
+            .choose_questions(
+                &["Nope".to_string()],
+                &TRIVIA_DIFFICULTIES,
+                1,
+                &BTreeSet::new()
+            )
+            .is_err());
         let hard_count = bank
-            .questions
-            .iter()
-            .filter(|question| question.difficulty == Some(TriviaDifficulty::Hard))
-            .count();
-        assert!(choose_questions(
-            &bank,
-            &["Science".to_string()],
-            &[TriviaDifficulty::Hard],
-            hard_count + 1,
-            &BTreeSet::new(),
-        )
-        .is_err());
+            .count_matching(&["Science".to_string()], &[TriviaDifficulty::Hard])
+            .unwrap();
+        assert!(bank
+            .choose_questions(
+                &["Science".to_string()],
+                &[TriviaDifficulty::Hard],
+                hard_count + 1,
+                &BTreeSet::new(),
+            )
+            .is_err());
     }
 
     #[test]
@@ -536,7 +992,8 @@ mod tests {
         let easy = ["Science".to_string()];
         let difficulties = [TriviaDifficulty::Easy];
 
-        let first: Vec<String> = choose_questions(&bank, &easy, &difficulties, 2, &used)
+        let first: Vec<String> = bank
+            .choose_questions(&easy, &difficulties, 2, &used)
             .unwrap()
             .into_iter()
             .map(|question| question.id)
@@ -544,7 +1001,8 @@ mod tests {
         assert_eq!(first.len(), 2);
         used.extend(first.iter().cloned());
 
-        let second: Vec<String> = choose_questions(&bank, &easy, &difficulties, 2, &used)
+        let second: Vec<String> = bank
+            .choose_questions(&easy, &difficulties, 2, &used)
             .unwrap()
             .into_iter()
             .map(|question| question.id)
@@ -560,14 +1018,16 @@ mod tests {
         let easy = ["Science".to_string()];
         let difficulties = [TriviaDifficulty::Easy];
 
-        let first: Vec<String> = choose_questions(&bank, &easy, &difficulties, 2, &used)
+        let first: Vec<String> = bank
+            .choose_questions(&easy, &difficulties, 2, &used)
             .unwrap()
             .into_iter()
             .map(|question| question.id)
             .collect();
         used.extend(first.iter().cloned());
 
-        let second: Vec<String> = choose_questions(&bank, &easy, &difficulties, 2, &used)
+        let second: Vec<String> = bank
+            .choose_questions(&easy, &difficulties, 2, &used)
             .unwrap()
             .into_iter()
             .map(|question| question.id)
@@ -575,6 +1035,52 @@ mod tests {
         assert_eq!(second.len(), 2);
         assert_eq!(second.iter().filter(|id| used.contains(*id)).count(), 1);
         assert_eq!(second.iter().filter(|id| !used.contains(*id)).count(), 1);
+    }
+
+    #[test]
+    fn category_counts_split_by_difficulty_and_used_today() {
+        let bank = QuestionBank::from_json(
+            r#"{"questions":[
+                {"id":"s1","category":"Science","difficulty":"easy","prompt":"P1","choices":["a","b","c","d"],"answer":0},
+                {"id":"s2","category":"Science","difficulty":"easy","prompt":"P2","choices":["a","b"],"answer":0},
+                {"id":"s3","category":"Science","difficulty":"medium","prompt":"P3","choices":["a","b","c","d"],"answer":0},
+                {"id":"h1","category":"History","difficulty":"easy","prompt":"P4","choices":["a","b"],"answer":1}
+            ]}"#,
+        )
+        .unwrap();
+        let mut used = BTreeSet::new();
+        used.insert("s1".to_string());
+
+        let counts = bank.category_counts(&used).unwrap();
+        let science = counts
+            .iter()
+            .find(|entry| entry.category == "Science")
+            .unwrap();
+        assert_eq!(science.difficulties[0].difficulty, TriviaDifficulty::Easy);
+        assert_eq!(science.difficulties[0].total, 2);
+        assert_eq!(science.difficulties[0].remaining, 1);
+        assert_eq!(science.difficulties[1].total, 1);
+        assert_eq!(science.difficulties[1].remaining, 1);
+        assert_eq!(science.difficulties[2].total, 0);
+        assert_eq!(science.difficulties[2].remaining, 0);
+
+        let history = counts
+            .iter()
+            .find(|entry| entry.category == "History")
+            .unwrap();
+        assert_eq!(history.difficulties[0].total, 1);
+        assert_eq!(history.difficulties[0].remaining, 1);
+    }
+
+    #[test]
+    fn used_today_ignores_previous_days() {
+        let mut state = State::new();
+        state.trivia_usage.day = day_of(now_ms(), 0);
+        state.trivia_usage.used.insert("q1".to_string());
+        assert_eq!(used_today(&state, 0).len(), 1);
+
+        state.trivia_usage.day = day_of(now_ms(), 0) - 1;
+        assert!(used_today(&state, 0).is_empty());
     }
 
     #[test]
@@ -675,7 +1181,7 @@ mod tests {
         let bank = bank();
         let mut game = trivia_game(&bank, 2);
         let correct = game.trivia.questions[0].answer;
-        let wrong = (correct + 1) % 4;
+        let wrong = ((usize::from(correct) + 1) % game.trivia.questions[0].choices.len()) as u8;
 
         game.players.insert(
             "wrong-first".to_string(),
@@ -732,7 +1238,8 @@ mod tests {
         }
 
         let correct_first = game.trivia.questions[0].answer;
-        let wrong_first = (correct_first + 1) % 4;
+        let wrong_first =
+            ((usize::from(correct_first) + 1) % game.trivia.questions[0].choices.len()) as u8;
         answer(&mut game, "p1", 0, correct_first).unwrap();
         answer(&mut game, "p2", 0, correct_first).unwrap();
         answer(&mut game, "p3", 0, wrong_first).unwrap();
@@ -744,7 +1251,8 @@ mod tests {
         next_question(&mut game).unwrap();
 
         let correct_second = game.trivia.questions[1].answer;
-        let wrong_second = (correct_second + 1) % 4;
+        let wrong_second =
+            ((usize::from(correct_second) + 1) % game.trivia.questions[1].choices.len()) as u8;
         answer(&mut game, "p1", 1, correct_second).unwrap();
         answer(&mut game, "p2", 1, wrong_second).unwrap();
         answer(&mut game, "p3", 1, correct_second).unwrap();

@@ -274,8 +274,13 @@
     )).join('')}</ol>`;
   }
 
+  function isTrueFalse(question) {
+    return Array.isArray(question.choices) && question.choices.length === 2;
+  }
+
   function choiceLabel(question, index) {
-    return `${'ABCD'[index]}. ${esc(question.choices[index])}`;
+    const text = esc(question.choices[index]);
+    return isTrueFalse(question) ? text : `${'ABCD'[index]}. ${text}`;
   }
 
   function renderTriviaSummary(summary) {
@@ -345,7 +350,10 @@
         else if (trivia.myChoice === index) classes.push('wrong');
       }
       const disabled = locked ? 'disabled' : '';
-      return `<button type="button" class="${classes.join(' ')}" data-choice="${index}" ${disabled}><span class="choice-letter">${'ABCD'[index]}</span><span class="choice-text">${esc(choice)}</span></button>`;
+      const letter = isTrueFalse(question)
+        ? ''
+        : `<span class="choice-letter">${'ABCD'[index]}</span>`;
+      return `<button type="button" class="${classes.join(' ')}" data-choice="${index}" ${disabled}>${letter}<span class="choice-text">${esc(choice)}</span></button>`;
     }).join(''));
 
     const resultElement = $('trivia-result');
@@ -354,7 +362,8 @@
       const counts = result.counts.map((count, index) => {
         const mark = index === result.correct ? '<strong>' : '';
         const close = index === result.correct ? '</strong>' : '';
-        return `${mark}${'ABCD'[index]} ${count}${close}`;
+        const label = isTrueFalse(question) ? esc(question.choices[index]) : 'ABCD'[index];
+        return `${mark}${label} ${count}${close}`;
       }).join(' · ');
       const own = result.myCorrect === null
         ? ''

@@ -439,7 +439,7 @@ mod tests {
             category: "Science".to_string(),
             difficulty: Some(crate::model::TriviaDifficulty::Easy),
             prompt: "Which planet is closest to the Sun?".to_string(),
-            choices: [
+            choices: vec![
                 "Venus".to_string(),
                 "Mercury".to_string(),
                 "Mars".to_string(),

@@ -1,6 +1,15 @@
 use super::views::*;
 use super::*;
 
+fn build_state(app: &AppState, state: &GameState, selected: Option<&str>) -> AdminState {
+    let used = trivia::used_today(state, app.config.trivia_day_offset);
+    let counts = app.bank.category_counts(&used).unwrap_or_else(|err| {
+        tracing::error!(error = %err, "could not count trivia questions");
+        Vec::new()
+    });
+    build_admin_state(state, selected, &app.bank.categories, &counts)
+}
+
 pub(super) async fn admin_login(
     AxumState(app): AxumState<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -74,11 +83,7 @@ pub(super) async fn admin_state(
             })
             .unwrap_or_default();
         let ticked = !selected_id.is_empty() && tick_game(&mut state, &selected_id);
-        let response = Json(build_admin_state(
-            &state,
-            Some(&selected_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&selected_id)));
         let write = ticked.then(|| queue_write(&app, &state));
         (response, write)
     };
@@ -94,7 +99,7 @@ pub(super) async fn admin_create_game(
     Json(body): Json<CreateGameBody>,
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
-    if body.kind == GameKind::Trivia && app.bank.questions.is_empty() {
+    if body.kind == GameKind::Trivia && app.bank.count == 0 {
         return Err(ApiError::bad("No trivia questions are configured"));
     }
     let categories = app.config.categories.clone().unwrap_or_default();
@@ -106,7 +111,7 @@ pub(super) async fn admin_create_game(
                 game.trivia.config = TriviaConfig {
                     categories: app.bank.categories.clone(),
                     difficulties: TRIVIA_DIFFICULTIES.to_vec(),
-                    question_count: app.bank.questions.len().min(10) as u8,
+                    question_count: app.bank.count.min(10) as u8,
                     timed: false,
                     seconds: 15,
                 };
@@ -114,11 +119,7 @@ pub(super) async fn admin_create_game(
             (game.id.clone(), game.number)
         };
         tracing::info!(game = %game_id, number, "game created");
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -136,11 +137,7 @@ pub(super) async fn admin_set_password(
     let (response, write) = {
         let mut state = app.state.lock_state();
         game::set_game_password(&mut state, &game_id, &body.password)?;
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -173,7 +170,7 @@ pub(super) async fn admin_close_game(
         }
         let removed = game::take_game(&mut state, &game_id)?;
         tracing::info!(game = %removed.id, number = removed.number, "game closed");
-        let response = Json(build_admin_state(&state, None, &app.bank.categories));
+        let response = Json(build_state(&app, &state, None));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -208,11 +205,7 @@ pub(super) async fn admin_start(
                 log_trivia_question_started(game);
             }
         }
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -234,11 +227,7 @@ pub(super) async fn admin_call(
             game::call_next(game)?
         };
         tracing::info!(letter = %letter(call.n), number = call.n, "number called");
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -264,11 +253,7 @@ pub(super) async fn admin_undo_call(
         if reactivated {
             game::clear_password_on_reactivate(&mut state, &game_id);
         }
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -312,11 +297,7 @@ pub(super) async fn admin_confirm_winner(
             }
             tracing::info!(game = %game_id, number, "game finished");
         }
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -344,11 +325,7 @@ pub(super) async fn admin_clear_winner(
         if reactivated {
             game::clear_password_on_reactivate(&mut state, &game_id);
         }
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -370,11 +347,7 @@ pub(super) async fn admin_categories(
             game::require_kind(game, GameKind::Bingo)?;
             game::set_categories(game, categories)?;
         }
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -424,11 +397,7 @@ pub(super) async fn admin_trivia_config(
                 "trivia configuration saved"
             );
         }
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -456,11 +425,7 @@ pub(super) async fn admin_reveal(
                 log_trivia_question_revealed(game);
             }
         }
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -493,11 +458,7 @@ pub(super) async fn admin_next_question(
         } else if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
             log_trivia_question_started(game);
         }
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -535,11 +496,7 @@ pub(super) async fn admin_logout_player(
             let game = game::get_game_mut(&mut state, &game_id)?;
             game::logout_player(game, &player_id)?;
         }
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -559,11 +516,7 @@ pub(super) async fn admin_logout_all_players(
             let game = game::get_game_mut(&mut state, &game_id)?;
             game::logout_all_players(game)?;
         }
-        let response = Json(build_admin_state(
-            &state,
-            Some(&game_id),
-            &app.bank.categories,
-        ));
+        let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);
         (response, write)
     };

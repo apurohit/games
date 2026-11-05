@@ -500,6 +500,18 @@ select {
   accent-color: var(--accent);
 }
 
+.trivia-count {
+  min-width: 6.5em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.trivia-name {
+  flex: 1;
+}
+
 .claim-table {
   display: grid;
   gap: 8px;

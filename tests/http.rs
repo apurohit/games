@@ -247,6 +247,11 @@ async fn serves_health_and_static_assets_with_their_content_types() {
     assert_eq!(reply.status, StatusCode::OK);
     assert!(reply.content_type().starts_with("text/javascript"));
 
+    let reply = send(&server.app, request("GET", "/robots.txt", None, &[])).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.content_type(), "text/plain; charset=utf-8");
+    assert!(reply.text.contains("Disallow: /admin"));
+
     let reply = send(&server.app, request("GET", "/api/meta", None, &[])).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(
@@ -897,4 +902,203 @@ async fn untimed_trivia_still_records_elapsed_time() {
         .expect("correct answers");
     assert_eq!(answers.len(), 1);
     assert!(answers[0]["elapsedMs"].is_u64());
+}
+
+#[tokio::test]
+async fn true_false_questions_expose_two_choices_and_reject_index_two() {
+    let seed = json!({
+        "questions": [{
+            "id": "tf-1",
+            "category": "Science",
+            "difficulty": "easy",
+            "prompt": "The Sun is a star.",
+            "choices": ["False", "True"],
+            "answer": 1
+        }]
+    })
+    .to_string();
+    let server = server_with_trivia_seed(Some(&seed));
+    let admin = admin_cookie(&server).await;
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/admin/games",
+            Some(json!({ "password": "game-one", "kind": "trivia" })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let game_id = reply.json["selectedId"]
+        .as_str()
+        .expect("selected game id")
+        .to_string();
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/trivia"),
+            Some(json!({
+                "categories": ["Science"],
+                "difficulties": ["easy"],
+                "questionCount": 1,
+                "timed": false,
+                "seconds": 0,
+            })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    admin_start(&server, &game_id).await;
+
+    let player = player_cookie(&server, "ada").await;
+    let state = send(&server.app, request("GET", "/api/state", None, &[&player])).await;
+    assert_eq!(
+        state.json["trivia"]["question"]["choices"],
+        json!(["False", "True"])
+    );
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/trivia/answer",
+            Some(json!({ "question": 0, "choice": 2 })),
+            &[&player],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.json["error"], "Invalid choice");
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/trivia/answer",
+            Some(json!({ "question": 0, "choice": 0 })),
+            &[&player],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/reveal"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+
+    let state = send(&server.app, request("GET", "/api/state", None, &[&player])).await;
+    assert_eq!(state.json["trivia"]["result"]["counts"], json!([1, 0]));
+    assert_eq!(state.json["trivia"]["result"]["correct"], 1);
+    assert_eq!(state.json["trivia"]["result"]["myCorrect"], false);
+}
+
+#[tokio::test]
+async fn admin_state_reports_category_counts_by_difficulty() {
+    let seed = json!({
+        "questions": [
+            {"id":"s1","category":"Science","difficulty":"easy","prompt":"S1","choices":["a","b","c","d"],"answer":0},
+            {"id":"s2","category":"Science","difficulty":"easy","prompt":"S2","choices":["a","b"],"answer":1},
+            {"id":"s3","category":"Science","difficulty":"medium","prompt":"S3","choices":["a","b","c","d"],"answer":2},
+            {"id":"h1","category":"History","difficulty":"easy","prompt":"H1","choices":["a","b"],"answer":0}
+        ]
+    })
+    .to_string();
+    let server = server_with_trivia_seed(Some(&seed));
+    let admin = admin_cookie(&server).await;
+    let state = send(
+        &server.app,
+        request("GET", "/api/admin/state", None, &[&admin]),
+    )
+    .await;
+    assert_eq!(state.status, StatusCode::OK, "{}", state.text);
+
+    let counts = state.json["triviaCategoryCounts"]
+        .as_array()
+        .expect("category counts");
+    assert_eq!(counts.len(), 2);
+    assert_eq!(counts[0]["name"], "History");
+    assert_eq!(counts[1]["name"], "Science");
+
+    let science_easy = counts[1]["difficulties"]
+        .as_array()
+        .expect("difficulty counts")
+        .iter()
+        .find(|row| row["difficulty"] == "easy")
+        .expect("easy counts");
+    assert_eq!(science_easy["total"], 2);
+    assert_eq!(science_easy["remaining"], 2);
+    let science_medium = counts[1]["difficulties"]
+        .as_array()
+        .expect("difficulty counts")
+        .iter()
+        .find(|row| row["difficulty"] == "medium")
+        .expect("medium counts");
+    assert_eq!(science_medium["total"], 1);
+    assert_eq!(science_medium["remaining"], 1);
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/admin/games",
+            Some(json!({ "password": "game-one", "kind": "trivia" })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let game_id = reply.json["selectedId"]
+        .as_str()
+        .expect("selected game id")
+        .to_string();
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/trivia"),
+            Some(json!({
+                "categories": ["Science"],
+                "difficulties": ["easy"],
+                "questionCount": 1,
+                "timed": false,
+                "seconds": 0,
+            })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    admin_start(&server, &game_id).await;
+
+    let state = send(
+        &server.app,
+        request("GET", "/api/admin/state", None, &[&admin]),
+    )
+    .await;
+    let counts = state.json["triviaCategoryCounts"]
+        .as_array()
+        .expect("category counts");
+    let science_easy = counts
+        .iter()
+        .find(|entry| entry["name"] == "Science")
+        .unwrap()["difficulties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["difficulty"] == "easy")
+        .expect("easy counts");
+    assert_eq!(science_easy["total"], 2);
+    assert_eq!(science_easy["remaining"], 1);
 }

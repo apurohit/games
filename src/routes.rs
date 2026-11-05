@@ -176,6 +176,7 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
         .route("/admin.js", get(pages::admin_js))
         .route("/admin/past-games", get(pages::past_games_page))
         .route("/past-games.js", get(pages::past_games_js))
+        .route("/robots.txt", get(pages::robots_txt))
         .route("/api/health", get(pages::health))
         .route("/api/meta", get(pages::meta))
         .route(

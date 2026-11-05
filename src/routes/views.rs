@@ -139,7 +139,7 @@ pub(super) struct TriviaScoreView {
 pub(super) struct TriviaQuestionSummaryView {
     number: usize,
     prompt: String,
-    choices: [String; 4],
+    choices: Vec<String>,
     correct: u8,
     my_choice: Option<u8>,
     quickest: Option<TriviaAnswerView>,
@@ -161,7 +161,7 @@ pub(super) struct TriviaQuestionView {
     category: String,
     difficulty: Option<TriviaDifficulty>,
     prompt: String,
-    choices: [String; 4],
+    choices: Vec<String>,
     ends_at: Option<u64>,
     answer_count: usize,
 }
@@ -170,7 +170,7 @@ pub(super) struct TriviaQuestionView {
 #[serde(rename_all = "camelCase")]
 pub(super) struct TriviaResultView {
     correct: u8,
-    counts: [usize; 4],
+    counts: Vec<usize>,
     correct_answers: Vec<TriviaAnswerView>,
     my_correct: Option<bool>,
 }
@@ -283,6 +283,22 @@ pub(super) struct AdminState {
     remaining: usize,
     trivia_categories: Vec<String>,
     trivia_difficulties: Vec<TriviaDifficulty>,
+    trivia_category_counts: Vec<TriviaCategoryCountView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TriviaDifficultyCountView {
+    difficulty: TriviaDifficulty,
+    total: usize,
+    remaining: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TriviaCategoryCountView {
+    name: String,
+    difficulties: Vec<TriviaDifficultyCountView>,
 }
 
 pub(super) fn game_view(game: &Game) -> GameView {
@@ -616,7 +632,23 @@ pub(super) fn build_admin_state(
     state: &GameState,
     selected: Option<&str>,
     trivia_categories: &[String],
+    trivia_category_counts: &[trivia::CategoryCounts],
 ) -> AdminState {
+    let trivia_category_counts: Vec<TriviaCategoryCountView> = trivia_category_counts
+        .iter()
+        .map(|counts| TriviaCategoryCountView {
+            name: counts.category.clone(),
+            difficulties: counts
+                .difficulties
+                .iter()
+                .map(|count| TriviaDifficultyCountView {
+                    difficulty: count.difficulty,
+                    total: count.total,
+                    remaining: count.remaining,
+                })
+                .collect(),
+        })
+        .collect();
     let games = game_summaries(state);
     let selected_id = selected
         .filter(|id| state.games.iter().any(|game| game.id == *id))
@@ -654,6 +686,7 @@ pub(super) fn build_admin_state(
             remaining: 75usize.saturating_sub(game.called.len()),
             trivia_categories: trivia_categories.to_vec(),
             trivia_difficulties: TRIVIA_DIFFICULTIES.to_vec(),
+            trivia_category_counts,
         },
         None => AdminState {
             games,
@@ -667,6 +700,7 @@ pub(super) fn build_admin_state(
             remaining: 0,
             trivia_categories: trivia_categories.to_vec(),
             trivia_difficulties: TRIVIA_DIFFICULTIES.to_vec(),
+            trivia_category_counts,
         },
     }
 }

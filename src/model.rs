@@ -434,7 +434,7 @@ pub struct TriviaQuestion {
     #[serde(default)]
     pub difficulty: Option<TriviaDifficulty>,
     pub prompt: String,
-    pub choices: [String; 4],
+    pub choices: Vec<String>,
     pub answer: u8,
 }
 
