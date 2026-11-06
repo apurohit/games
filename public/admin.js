@@ -459,6 +459,7 @@
       $('game-panel').hidden = true;
       $('game-banner').hidden = true;
       $('trivia-summary-card').hidden = true;
+      $('trivia-maintenance-card').hidden = true;
       return;
     }
     $('game-panel').hidden = false;
@@ -477,6 +478,7 @@
       $('admin-game-content').hidden = true;
       $('history-card').hidden = true;
       $('trivia-config-card').hidden = started;
+      $('trivia-maintenance-card').hidden = false;
       $('trivia-console').hidden = !started;
       renderPlayers();
       if (started) {
@@ -491,6 +493,7 @@
     }
 
     $('trivia-config-card').hidden = true;
+    $('trivia-maintenance-card').hidden = true;
     $('trivia-console').hidden = true;
     $('trivia-summary-card').hidden = true;
     stopTriviaTimer();
@@ -612,6 +615,37 @@
   $('undo-call').addEventListener('click', () => post('/undo-call'));
   $('reveal-question').addEventListener('click', () => post('/reveal'));
   $('next-question').addEventListener('click', () => post('/next-question'));
+
+  $('clear-trivia-cache').addEventListener('click', async () => {
+    const button = $('clear-trivia-cache');
+    button.disabled = true;
+    try {
+      applyState(await api(gamePath('/trivia/clear-cache'), { method: 'POST' }));
+      toast('Question cache cleared');
+    } catch (error) {
+      toast(error.message);
+      refresh();
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $('rebuild-trivia-db').addEventListener('click', async () => {
+    if (!window.confirm('Rebuild the trivia SQLite database from the JSON seed? The existing database is overwritten.')) {
+      return;
+    }
+    const button = $('rebuild-trivia-db');
+    button.disabled = true;
+    try {
+      applyState(await api(gamePath('/trivia/rebuild-db'), { method: 'POST' }));
+      toast('Trivia database rebuilt');
+    } catch (error) {
+      toast(error.message);
+      refresh();
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   for (const id of ['trivia-question-count', 'trivia-timed', 'trivia-seconds']) {
     $(id).addEventListener('input', () => { triviaDirty = true; });

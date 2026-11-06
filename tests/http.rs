@@ -72,7 +72,7 @@ fn server_with_trivia_seed(seed: Option<&str>) -> Server {
     let state = Arc::new(AppState {
         state: Mutex::new(State::new()),
         config,
-        bank,
+        bank: Mutex::new(bank),
         login_limiter: LoginLimiter::new(),
         writer,
     });
@@ -1101,4 +1101,144 @@ async fn admin_state_reports_category_counts_by_difficulty() {
         .expect("easy counts");
     assert_eq!(science_easy["total"], 2);
     assert_eq!(science_easy["remaining"], 1);
+}
+
+#[tokio::test]
+async fn clearing_the_trivia_cache_forgets_asked_questions() {
+    let questions: Vec<Value> = (0..4)
+        .map(|i| {
+            json!({
+                "id": format!("q{i}"),
+                "category": "Science",
+                "difficulty": "easy",
+                "prompt": format!("P{i}?"),
+                "choices": ["a", "b", "c", "d"],
+                "answer": 0,
+            })
+        })
+        .collect();
+    let seed = json!({ "questions": questions }).to_string();
+    let server = server_with_trivia_seed(Some(&seed));
+    let game_id = create_trivia_game(&server, "trivia-cache", 2).await;
+
+    assert_eq!(
+        server.state.state.lock_state().trivia_usage.used.len(),
+        2,
+        "starting a game records its questions"
+    );
+
+    let admin = admin_cookie(&server).await;
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/trivia/clear-cache"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["selectedId"], json!(game_id));
+
+    {
+        let state = server.state.state.lock_state();
+        assert_eq!(state.trivia_usage.day, 0);
+        assert!(state.trivia_usage.used.is_empty());
+    }
+    let saved: Value = serde_json::from_slice(
+        &std::fs::read(server.dir.path().join("state.json")).expect("state file"),
+    )
+    .expect("state json");
+    assert_eq!(saved["trivia_usage"]["used"], json!([]));
+
+    // The cleared pool is usable again by the next game.
+    let next_game = create_trivia_game(&server, "trivia-after-clear", 2).await;
+    assert_eq!(game_question_ids(&server, &next_game).len(), 2);
+}
+
+#[tokio::test]
+async fn rebuilding_the_trivia_database_swaps_in_the_json_seed() {
+    let before = json!({
+        "questions": [{
+            "id": "old-1",
+            "category": "Science",
+            "difficulty": "easy",
+            "prompt": "Old?",
+            "choices": ["a", "b", "c", "d"],
+            "answer": 0,
+        }]
+    })
+    .to_string();
+    let server = server_with_trivia_seed(Some(&before));
+    let game_id = create_trivia_game(&server, "trivia-rebuild", 1).await;
+
+    let after = json!({
+        "questions": [
+            {
+                "id": "new-1",
+                "category": "History",
+                "difficulty": "hard",
+                "prompt": "New history?",
+                "choices": ["a", "b", "c", "d"],
+                "answer": 1,
+            },
+            {
+                "id": "new-2",
+                "category": "Music",
+                "difficulty": "medium",
+                "prompt": "New music?",
+                "choices": ["a", "b", "c", "d"],
+                "answer": 2,
+            }
+        ]
+    })
+    .to_string();
+    std::fs::write(server.dir.path().join("trivia.json"), &after).expect("rewrite seed");
+
+    let admin = admin_cookie(&server).await;
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/trivia/rebuild-db"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+
+    {
+        let bank = server.state.bank();
+        assert_eq!(bank.count, 2);
+        assert_eq!(
+            bank.categories,
+            ["History".to_string(), "Music".to_string()].to_vec()
+        );
+    }
+
+    let state = send(
+        &server.app,
+        request("GET", "/api/admin/state", None, &[&admin]),
+    )
+    .await;
+    assert_eq!(state.status, StatusCode::OK, "{}", state.text);
+    assert_eq!(state.json["triviaCategories"], json!(["History", "Music"]));
+    assert_eq!(state.json["triviaCategoryCounts"][0]["name"], "History");
+
+    // A bad seed rejects the rebuild and leaves the working bank in place.
+    std::fs::write(server.dir.path().join("trivia.json"), "{ not json").expect("bad seed");
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/trivia/rebuild-db"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(server.state.bank().count, 2);
 }

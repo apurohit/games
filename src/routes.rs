@@ -13,7 +13,7 @@ use crate::auth::{self, ApiError, SessionId};
 use crate::game;
 use crate::model::{
     now_ms, Call, Categories, Category, Claim, Game, GameArchive, GameKind, Player,
-    State as GameState, Status, Ticket, TriviaConfig, TriviaDifficulty, TriviaPhase,
+    State as GameState, Status, Ticket, TriviaConfig, TriviaDifficulty, TriviaPhase, TriviaUsage,
     CATEGORY_ORDER, TRIVIA_DIFFICULTIES,
 };
 use crate::store;
@@ -218,6 +218,14 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
         .route(
             "/api/admin/games/{gameId}/trivia",
             post(admin::admin_trivia_config),
+        )
+        .route(
+            "/api/admin/games/{gameId}/trivia/clear-cache",
+            post(admin::admin_clear_trivia_cache),
+        )
+        .route(
+            "/api/admin/games/{gameId}/trivia/rebuild-db",
+            post(admin::admin_rebuild_trivia_db),
         )
         .route(
             "/api/admin/games/{gameId}/reveal",

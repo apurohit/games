@@ -225,12 +225,9 @@ fn open_existing(path: &Path) -> Result<QuestionBank, String> {
     })
 }
 
-pub fn load(data_dir: &Path) -> Result<QuestionBank, String> {
-    let path = data_dir.join(DB_FILE);
-    if path.exists() {
-        return open_existing(&path);
-    }
-
+/// Read and validate the JSON seed, preferring `<DATA_DIR>/trivia.json` over the
+/// bundled bank.
+fn seed_questions(data_dir: &Path) -> Result<Vec<TriviaQuestion>, String> {
     let seed_path = data_dir.join("trivia.json");
     let (json, label) = if seed_path.exists() {
         (
@@ -244,7 +241,40 @@ pub fn load(data_dir: &Path) -> Result<QuestionBank, String> {
             "bundled trivia seed".to_string(),
         )
     };
-    let questions = parse_seed(&json).map_err(|err| format!("invalid {label}: {err}"))?;
+    parse_seed(&json).map_err(|err| format!("invalid {label}: {err}"))
+}
+
+/// Delete SQLite sidecar files left by an older database. The rebuilt file is
+/// written fresh without WAL, so a stale journal must not be applied to it.
+fn remove_sidecars(path: &Path) {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+/// Recreate `<DATA_DIR>/trivia.db` from the JSON seed and return a bank reading
+/// the new file. The rename replaces the old database atomically, so a failed
+/// rebuild leaves the existing database in place.
+pub fn rebuild(data_dir: &Path) -> Result<QuestionBank, String> {
+    let questions = seed_questions(data_dir)?;
+    let path = data_dir.join(DB_FILE);
+    create_db(&path, &questions)?;
+    remove_sidecars(&path);
+    tracing::info!(
+        path = %path.display(),
+        questions = questions.len(),
+        "rebuilt trivia database"
+    );
+    open_existing(&path)
+}
+
+pub fn load(data_dir: &Path) -> Result<QuestionBank, String> {
+    let path = data_dir.join(DB_FILE);
+    if path.exists() {
+        return open_existing(&path);
+    }
+
+    let questions = seed_questions(data_dir)?;
     create_db(&path, &questions)?;
     tracing::info!(
         path = %path.display(),

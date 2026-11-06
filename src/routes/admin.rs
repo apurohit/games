@@ -3,11 +3,12 @@ use super::*;
 
 fn build_state(app: &AppState, state: &GameState, selected: Option<&str>) -> AdminState {
     let used = trivia::used_today(state, app.config.trivia_day_offset);
-    let counts = app.bank.category_counts(&used).unwrap_or_else(|err| {
+    let bank = app.bank();
+    let counts = bank.category_counts(&used).unwrap_or_else(|err| {
         tracing::error!(error = %err, "could not count trivia questions");
         Vec::new()
     });
-    build_admin_state(state, selected, &app.bank.categories, &counts)
+    build_admin_state(state, selected, &bank.categories, &counts)
 }
 
 pub(super) async fn admin_login(
@@ -99,7 +100,11 @@ pub(super) async fn admin_create_game(
     Json(body): Json<CreateGameBody>,
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
-    if body.kind == GameKind::Trivia && app.bank.count == 0 {
+    let (bank_count, bank_categories) = {
+        let bank = app.bank();
+        (bank.count, bank.categories.clone())
+    };
+    if body.kind == GameKind::Trivia && bank_count == 0 {
         return Err(ApiError::bad("No trivia questions are configured"));
     }
     let categories = app.config.categories.clone().unwrap_or_default();
@@ -109,9 +114,9 @@ pub(super) async fn admin_create_game(
             let game = game::create_game(&mut state, &body.password, body.kind, categories)?;
             if body.kind == GameKind::Trivia {
                 game.trivia.config = TriviaConfig {
-                    categories: app.bank.categories.clone(),
+                    categories: bank_categories,
                     difficulties: TRIVIA_DIFFICULTIES.to_vec(),
-                    question_count: app.bank.count.min(10) as u8,
+                    question_count: bank_count.min(10) as u8,
                     timed: false,
                     seconds: 15,
                 };
@@ -195,7 +200,7 @@ pub(super) async fn admin_start(
             GameKind::Trivia => trivia::start_game(
                 &mut state,
                 &game_id,
-                &app.bank,
+                &app.bank(),
                 trivia::day_of(now_ms(), app.config.trivia_day_offset),
             )?,
         };
@@ -385,7 +390,7 @@ pub(super) async fn admin_trivia_config(
                     timed: body.timed,
                     seconds: body.seconds,
                 },
-                &app.bank,
+                &app.bank(),
             )?;
         }
         if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
@@ -403,6 +408,58 @@ pub(super) async fn admin_trivia_config(
     };
     await_write(write).await?;
     Ok(response)
+}
+
+/// Forget every question id recorded as already asked, so the next trivia game
+/// may select those questions again.
+pub(super) async fn admin_clear_trivia_cache(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            game::require_kind(game, GameKind::Trivia)?;
+        }
+        state.trivia_usage = TriviaUsage::default();
+        tracing::info!(game = %game_id, "trivia question cache cleared");
+        let response = Json(build_state(&app, &state, Some(&game_id)));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+/// Recreate `<DATA_DIR>/trivia.db` from the JSON seed and swap the running
+/// server onto the new bank. A failed rebuild leaves the old database in use.
+pub(super) async fn admin_rebuild_trivia_db(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    {
+        let state = app.state.lock_state();
+        let game = state
+            .games
+            .iter()
+            .find(|game| game.id == game_id)
+            .ok_or_else(|| ApiError::not_found("Game not found"))?;
+        game::require_kind(game, GameKind::Trivia)?;
+    }
+    let bank = trivia::rebuild(&app.config.data_dir).map_err(|err| {
+        tracing::error!(error = %err, "could not rebuild trivia database");
+        ApiError::server("Could not rebuild trivia database")
+    })?;
+    let questions = bank.count;
+    *app.bank() = bank;
+    tracing::info!(game = %game_id, questions, "trivia database rebuilt");
+    let state = app.state.lock_state();
+    Ok(Json(build_state(&app, &state, Some(&game_id))))
 }
 
 pub(super) async fn admin_reveal(

@@ -49,9 +49,19 @@ pub struct Config {
 pub struct AppState {
     pub state: Mutex<State>,
     pub config: Config,
-    pub bank: trivia::QuestionBank,
+    pub bank: Mutex<trivia::QuestionBank>,
     pub login_limiter: auth::LoginLimiter,
     pub writer: store::WriteQueue,
+}
+
+impl AppState {
+    /// Lock the trivia bank even if an earlier handler panicked while holding it.
+    /// The bank is swappable so an admin rebuild can replace it in place.
+    pub fn bank(&self) -> MutexGuard<'_, trivia::QuestionBank> {
+        self.bank
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
 }
 
 fn env_flag(name: &str) -> bool {

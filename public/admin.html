@@ -113,6 +113,15 @@
         </div>
       </section>
 
+      <section class="card" id="trivia-maintenance-card" hidden>
+        <h2>Trivia maintenance</h2>
+        <p class="muted">Clear the same-day question cache to allow repeats, or rebuild the SQLite database from the JSON seed.</p>
+        <div class="row trivia-actions">
+          <button id="clear-trivia-cache" class="ghost" type="button">Clear question cache</button>
+          <button id="rebuild-trivia-db" class="ghost" type="button">Rebuild SQLite DB</button>
+        </div>
+      </section>
+
       <section class="card" id="trivia-console" hidden>
         <h2>Trivia · <span id="trivia-progress">—</span></h2>
         <div class="label" id="trivia-category">—</div>

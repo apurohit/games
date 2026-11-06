@@ -125,7 +125,7 @@ By default the app uses the bundled question bank in `public/trivia-questions.js
 
 `id` must be unique, `category` and `prompt` non-empty, and `choices` must contain either four non-empty strings (multiple choice) or two non-empty strings (true/false); `answer` is a zero-based index below the number of choices. `difficulty` is optional and defaults to `medium` when omitted. True/false questions use the same answer flow: the player picks one of the two choices, and the UI renders them in file order without A/B badges.
 
-On first start the app converts the question bank into a SQLite database at `<DATA_DIR>/trivia.db` and uses that database for category, difficulty and question queries. While `trivia.db` exists it is opened read-only and `trivia.json` is ignored, so later edits to `trivia.json` have no effect; delete `trivia.db` to rebuild it from JSON on the next start. A missing, unreadable or invalid database aborts startup with its path. The database can be queried directly, for example:
+On first start the app converts the question bank into a SQLite database at `<DATA_DIR>/trivia.db` and uses that database for category, difficulty and question queries. While `trivia.db` exists it is opened read-only and `trivia.json` is ignored, so later edits to `trivia.json` have no effect until the database is rebuilt. The **Admin → Trivia maintenance → Rebuild SQLite DB** button recreates `trivia.db` from the JSON seed and switches the running server to the new question bank without a restart; deleting `trivia.db` and restarting still works. A missing, unreadable or invalid database aborts startup with its path. The database can be queried directly, for example:
 
 ```sh
 sqlite3 data/trivia.db 'select category, count(*) from questions group by 1 order by 1'
@@ -133,7 +133,7 @@ sqlite3 data/trivia.db 'select category, count(*) from questions group by 1 orde
 
 If `<DATA_DIR>/trivia.json` exists but cannot be read or parsed and no database exists, startup fails with the file path instead of silently falling back to the bundled bank. `public/trivia-questions-samples.json` is a 20-question example bank you can copy to `<DATA_DIR>/trivia.json` as a starting point.
 
-Questions already asked on the same trivia day are skipped until the fresh pool is exhausted, so consecutive games do not repeat questions. The day boundary is UTC by default; set `TRIVIA_DAY_OFFSET_MINUTES` (see **Configuration**) to align it with local midnight.
+Questions already asked on the same trivia day are skipped until the fresh pool is exhausted, so consecutive games do not repeat questions. The day boundary is UTC by default; set `TRIVIA_DAY_OFFSET_MINUTES` (see **Configuration**) to align it with local midnight. The **Admin → Trivia maintenance → Clear question cache** button forgets those recorded ids, so the next game may ask questions that were already used.
 
 ## Local development
 

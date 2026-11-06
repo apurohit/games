@@ -109,7 +109,7 @@ async fn main() {
     let state = Arc::new(AppState {
         state: Mutex::new(state),
         config,
-        bank,
+        bank: Mutex::new(bank),
         login_limiter: auth::LoginLimiter::new(),
         writer,
     });
