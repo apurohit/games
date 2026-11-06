@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -16,10 +16,20 @@ use crate::model::{
     TriviaQuestion, TRIVIA_DIFFICULTIES,
 };
 
+/// Questions per category and difficulty, built once when the bank is opened.
+type Totals = BTreeMap<String, BTreeMap<TriviaDifficulty, usize>>;
+
+/// Category and difficulty of every question id.
+type Buckets = HashMap<String, (String, TriviaDifficulty)>;
+
 pub struct QuestionBank {
     conn: Mutex<Connection>,
     pub categories: Vec<String>,
     pub count: usize,
+    totals: Totals,
+    /// Category and difficulty of every question id, so admin "remaining" counts
+    /// are computed in memory instead of querying the database on every poll.
+    buckets: Buckets,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +67,55 @@ fn difficulty_from_name(name: &str) -> Result<TriviaDifficulty, String> {
         "hard" => Ok(TriviaDifficulty::Hard),
         other => Err(format!("unknown trivia difficulty '{other}'")),
     }
+}
+
+fn index_questions(
+    rows: impl IntoIterator<Item = (String, String, TriviaDifficulty)>,
+) -> (Totals, Buckets) {
+    let mut totals: Totals = BTreeMap::new();
+    let mut buckets = HashMap::new();
+    for (id, category, difficulty) in rows {
+        *totals
+            .entry(category.clone())
+            .or_default()
+            .entry(difficulty)
+            .or_insert(0) += 1;
+        buckets.insert(id, (category, difficulty));
+    }
+    (totals, buckets)
+}
+
+#[cfg(test)]
+fn index_from_questions(questions: &[TriviaQuestion]) -> (Totals, Buckets) {
+    index_questions(questions.iter().map(|question| {
+        (
+            question.id.clone(),
+            question.category.clone(),
+            question.difficulty.unwrap_or(TriviaDifficulty::Medium),
+        )
+    }))
+}
+
+fn index_from_db(conn: &Connection) -> Result<(Totals, Buckets), String> {
+    let mut stmt = conn
+        .prepare("SELECT id, category, difficulty FROM questions")
+        .map_err(|err| format!("could not read question index: {err}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|err| format!("could not read question index: {err}"))?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let (id, category, difficulty) =
+            row.map_err(|err| format!("could not read question index: {err}"))?;
+        entries.push((id, category, difficulty_from_name(&difficulty)?));
+    }
+    Ok(index_questions(entries))
 }
 
 fn validate_question(question: &TriviaQuestion) -> Result<(), String> {
@@ -218,10 +277,13 @@ fn open_existing(path: &Path) -> Result<QuestionBank, String> {
         rows.collect::<Result<Vec<String>, _>>()
             .map_err(|err| format!("invalid {}: {err}", path.display()))?
     };
+    let (totals, buckets) = index_from_db(&conn)?;
     Ok(QuestionBank {
         conn: Mutex::new(conn),
         categories,
         count,
+        totals,
+        buckets,
     })
 }
 
@@ -252,23 +314,57 @@ fn remove_sidecars(path: &Path) {
     }
 }
 
+/// Why an admin-requested rebuild did not happen.
+#[derive(Debug)]
+pub enum RebuildError {
+    /// `<DATA_DIR>/trivia.json` is missing while a database already exists, so a
+    /// rebuild would replace the current bank with the bundled seed.
+    MissingSeed,
+    /// The seed could not be read, parsed or converted.
+    Failed(String),
+}
+
 /// Recreate `<DATA_DIR>/trivia.db` from the JSON seed and return a bank reading
 /// the new file. The rename replaces the old database atomically, so a failed
-/// rebuild leaves the existing database in place.
-pub fn rebuild(data_dir: &Path) -> Result<QuestionBank, String> {
-    let questions = seed_questions(data_dir)?;
+/// rebuild leaves the existing database in place. A database without a
+/// `trivia.json` beside it is refused rather than silently replaced by the
+/// bundled seed, since the database may be the only copy of a custom bank.
+pub fn rebuild(data_dir: &Path) -> Result<QuestionBank, RebuildError> {
     let path = data_dir.join(DB_FILE);
-    create_db(&path, &questions)?;
+    if path.exists() && !data_dir.join("trivia.json").exists() {
+        return Err(RebuildError::MissingSeed);
+    }
+    let questions = seed_questions(data_dir).map_err(RebuildError::Failed)?;
+    create_db(&path, &questions).map_err(RebuildError::Failed)?;
     remove_sidecars(&path);
     tracing::info!(
         path = %path.display(),
         questions = questions.len(),
         "rebuilt trivia database"
     );
-    open_existing(&path)
+    open_existing(&path).map_err(RebuildError::Failed)
+}
+
+/// Remove temporary database files left behind by a rebuild that was killed
+/// before its rename.
+fn remove_stale_db_tmp(data_dir: &Path) {
+    let entries = match fs::read_dir(data_dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("trivia.db.tmp-")
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 pub fn load(data_dir: &Path) -> Result<QuestionBank, String> {
+    remove_stale_db_tmp(data_dir);
     let path = data_dir.join(DB_FILE);
     if path.exists() {
         return open_existing(&path);
@@ -332,76 +428,46 @@ impl QuestionBank {
     }
 
     /// Total and not-yet-dealt counts for every category, split by difficulty.
-    pub fn category_counts(&self, used: &BTreeSet<String>) -> Result<Vec<CategoryCounts>, String> {
-        let conn = self.conn();
-        let (remaining, bindings): (String, Vec<&dyn ToSql>) = if used.is_empty() {
-            ("COUNT(*)".to_string(), Vec::new())
-        } else {
-            (
-                format!(
-                    "SUM(CASE WHEN id IN ({}) THEN 0 ELSE 1 END)",
-                    in_clause(used.len())
-                ),
-                used.iter().map(|id| id as &dyn ToSql).collect(),
-            )
-        };
-        let sql = format!(
-            "SELECT category, difficulty, COUNT(*), {remaining}
-             FROM questions GROUP BY category, difficulty
-             ORDER BY category, difficulty"
-        );
-        let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|err| format!("could not count questions: {err}"))?;
-        let rows = stmt
-            .query_map(params_from_iter(bindings), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            })
-            .map_err(|err| format!("could not count questions: {err}"))?;
-
-        let mut by_category: BTreeMap<String, BTreeMap<TriviaDifficulty, (usize, usize)>> =
-            BTreeMap::new();
-        for row in rows {
-            let (category, difficulty, total, remaining) =
-                row.map_err(|err| format!("could not read question counts: {err}"))?;
-            let difficulty = difficulty_from_name(&difficulty)?;
-            let total =
-                usize::try_from(total).map_err(|_| "negative question count".to_string())?;
-            let remaining =
-                usize::try_from(remaining).map_err(|_| "negative question count".to_string())?;
-            by_category
-                .entry(category)
-                .or_default()
-                .insert(difficulty, (total, remaining));
+    /// Computed from the in-memory index, so admin polling never queries the
+    /// database (and therefore cannot fail) while the game-state lock is held.
+    /// Ids recorded before a rebuild and absent from the bank are ignored.
+    pub fn category_counts(&self, used: &BTreeSet<String>) -> Vec<CategoryCounts> {
+        let mut remaining = self.totals.clone();
+        for id in used {
+            let Some((category, difficulty)) = self.buckets.get(id) else {
+                continue;
+            };
+            if let Some(bucket) = remaining
+                .get_mut(category)
+                .and_then(|rows| rows.get_mut(difficulty))
+            {
+                *bucket = bucket.saturating_sub(1);
+            }
         }
-
-        Ok(self
-            .categories
+        self.categories
             .iter()
             .map(|category| {
-                let counts = by_category.remove(category).unwrap_or_default();
+                let total = self.totals.get(category);
+                let left = remaining.get(category);
                 CategoryCounts {
                     category: category.clone(),
                     difficulties: TRIVIA_DIFFICULTIES
                         .iter()
-                        .map(|difficulty| {
-                            let (total, remaining) =
-                                counts.get(difficulty).copied().unwrap_or((0, 0));
-                            DifficultyCounts {
-                                difficulty: *difficulty,
-                                total,
-                                remaining,
-                            }
+                        .map(|difficulty| DifficultyCounts {
+                            difficulty: *difficulty,
+                            total: total
+                                .and_then(|rows| rows.get(difficulty))
+                                .copied()
+                                .unwrap_or(0),
+                            remaining: left
+                                .and_then(|rows| rows.get(difficulty))
+                                .copied()
+                                .unwrap_or(0),
                         })
                         .collect(),
                 }
             })
-            .collect())
+            .collect()
     }
 
     fn matching_questions(
@@ -526,6 +592,49 @@ impl QuestionBank {
         Ok(())
     }
 
+    /// Bring a saved configuration back in line with a rebuilt bank: drop
+    /// categories that no longer exist (falling back to every category when none
+    /// remain), widen the difficulties when the selection matches nothing, and
+    /// clamp the question count to what the remaining selection can supply.
+    /// Returns whether the configuration changed.
+    pub fn reconcile_config(&self, config: &mut TriviaConfig) -> bool {
+        let mut changed = false;
+        if config
+            .categories
+            .iter()
+            .any(|name| !self.categories.contains(name))
+        {
+            let kept: Vec<String> = config
+                .categories
+                .iter()
+                .filter(|name| self.categories.contains(name))
+                .cloned()
+                .collect();
+            config.categories = if kept.is_empty() {
+                self.categories.clone()
+            } else {
+                kept
+            };
+            changed = true;
+        }
+        let mut available = self
+            .count_matching(&config.categories, &config.difficulties)
+            .unwrap_or(0);
+        if available == 0 {
+            config.difficulties = TRIVIA_DIFFICULTIES.to_vec();
+            changed = true;
+            available = self
+                .count_matching(&config.categories, &config.difficulties)
+                .unwrap_or(0);
+        }
+        let cap = available.clamp(1, 50);
+        if usize::from(config.question_count) > cap {
+            config.question_count = u8::try_from(cap).unwrap_or(50);
+            changed = true;
+        }
+        changed
+    }
+
     #[cfg(test)]
     fn from_json(json: &str) -> Result<QuestionBank, String> {
         let questions = parse_seed(json)?;
@@ -533,10 +642,13 @@ impl QuestionBank {
             .map_err(|err| format!("could not open in-memory database: {err}"))?;
         create_schema(&conn)?;
         insert_questions(&mut conn, &questions)?;
+        let (totals, buckets) = index_from_questions(&questions);
         Ok(QuestionBank {
             conn: Mutex::new(conn),
             categories: categories_of(&questions),
             count: questions.len(),
+            totals,
+            buckets,
         })
     }
 }
@@ -839,16 +951,19 @@ mod tests {
     #[test]
     fn bundled_seed_parses() {
         let bank = bank();
-        assert_eq!(bank.count, 2982);
+        let expected = parse_seed(assets::TRIVIA_SEED_JSON).unwrap();
+        assert_eq!(bank.count, expected.len());
+        assert!(!bank.categories.is_empty());
         assert!(bank.categories.contains(&"Science".to_string()));
     }
 
     #[test]
     fn missing_bank_is_converted_but_existing_database_is_used_as_is() {
         let dir = temp_dir("load");
+        let expected = parse_seed(assets::TRIVIA_SEED_JSON).unwrap().len();
         let bank = load(&dir).expect("missing custom bank falls back to the bundled seed");
         let count = bank.count;
-        assert_eq!(count, 2982);
+        assert_eq!(count, expected);
         assert!(dir.join(DB_FILE).exists());
         assert!(
             fs::read_dir(&dir)
@@ -890,6 +1005,61 @@ mod tests {
             .err()
             .expect("corrupt database must fail startup");
         assert!(err.contains("trivia.db"), "{err}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rebuild_refuses_to_replace_a_database_without_a_custom_seed() {
+        let dir = temp_dir("rebuild-no-seed");
+        let before = load(&dir)
+            .expect("creates the database from the bundled seed")
+            .count;
+        let err = rebuild(&dir)
+            .err()
+            .expect("rebuild must refuse without trivia.json");
+        assert!(matches!(err, RebuildError::MissingSeed));
+        let bank = load(&dir).expect("refused rebuild leaves the database usable");
+        assert_eq!(bank.count, before);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reconcile_config_follows_the_rebuilt_bank() {
+        let bank = QuestionBank::from_json(
+            r#"{"questions":[{"id":"h1","category":"History","difficulty":"hard","prompt":"P","choices":["a","b","c","d"],"answer":0}]}"#,
+        )
+        .unwrap();
+        let mut config = TriviaConfig {
+            categories: vec!["Science".to_string()],
+            difficulties: vec![TriviaDifficulty::Easy],
+            question_count: 10,
+            timed: false,
+            seconds: 0,
+        };
+
+        assert!(bank.reconcile_config(&mut config));
+
+        assert_eq!(config.categories, ["History".to_string()]);
+        assert_eq!(config.difficulties, TRIVIA_DIFFICULTIES.to_vec());
+        assert_eq!(config.question_count, 1);
+        assert!(
+            !bank.reconcile_config(&mut config),
+            "a second pass changes nothing"
+        );
+    }
+
+    #[test]
+    fn load_removes_temporary_database_files_left_by_a_crash() {
+        let dir = temp_dir("sweep-tmp");
+        fs::write(dir.join("trivia.db.tmp-deadbeef"), "partial").unwrap();
+        fs::write(dir.join("trivia.db.tmp-deadbeef-journal"), "partial").unwrap();
+
+        let bank = load(&dir).expect("creates the database despite stale temporary files");
+
+        assert!(bank.count > 0);
+        assert!(!dir.join("trivia.db.tmp-deadbeef").exists());
+        assert!(!dir.join("trivia.db.tmp-deadbeef-journal").exists());
+        assert!(dir.join(DB_FILE).exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1081,7 +1251,7 @@ mod tests {
         let mut used = BTreeSet::new();
         used.insert("s1".to_string());
 
-        let counts = bank.category_counts(&used).unwrap();
+        let counts = bank.category_counts(&used);
         let science = counts
             .iter()
             .find(|entry| entry.category == "Science")

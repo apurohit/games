@@ -617,10 +617,14 @@
   $('next-question').addEventListener('click', () => post('/next-question'));
 
   $('clear-trivia-cache').addEventListener('click', async () => {
+    if (!window.confirm('Clear the same-day question cache? Questions already asked today may be picked again.')) {
+      return;
+    }
     const button = $('clear-trivia-cache');
     button.disabled = true;
     try {
-      applyState(await api(gamePath('/trivia/clear-cache'), { method: 'POST' }));
+      const game = state && state.selectedId ? `?game=${encodeURIComponent(state.selectedId)}` : '';
+      applyState(await api(`/api/admin/trivia/clear-cache${game}`, { method: 'POST' }));
       toast('Question cache cleared');
     } catch (error) {
       toast(error.message);

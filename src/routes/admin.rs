@@ -4,10 +4,7 @@ use super::*;
 fn build_state(app: &AppState, state: &GameState, selected: Option<&str>) -> AdminState {
     let used = trivia::used_today(state, app.config.trivia_day_offset);
     let bank = app.bank();
-    let counts = bank.category_counts(&used).unwrap_or_else(|err| {
-        tracing::error!(error = %err, "could not count trivia questions");
-        Vec::new()
-    });
+    let counts = bank.category_counts(&used);
     build_admin_state(state, selected, &bank.categories, &counts)
 }
 
@@ -411,22 +408,20 @@ pub(super) async fn admin_trivia_config(
 }
 
 /// Forget every question id recorded as already asked, so the next trivia game
-/// may select those questions again.
+/// may select those questions again. The cache is global (one per trivia day,
+/// not per game), so this is not game-scoped; `?game=` only selects the game
+/// echoed back in the response.
 pub(super) async fn admin_clear_trivia_cache(
     AxumState(app): AxumState<Arc<AppState>>,
     headers: HeaderMap,
-    Path(game_id): Path<String>,
+    Query(query): Query<AdminStateQuery>,
 ) -> Result<Json<AdminState>, ApiError> {
     auth::require_admin(&app, &headers)?;
     let (response, write) = {
         let mut state = app.state.lock_state();
-        {
-            let game = game::get_game_mut(&mut state, &game_id)?;
-            game::require_kind(game, GameKind::Trivia)?;
-        }
         state.trivia_usage = TriviaUsage::default();
-        tracing::info!(game = %game_id, "trivia question cache cleared");
-        let response = Json(build_state(&app, &state, Some(&game_id)));
+        tracing::info!("trivia question cache cleared");
+        let response = Json(build_state(&app, &state, query.game.as_deref()));
         let write = queue_write(&app, &state);
         (response, write)
     };
@@ -451,15 +446,53 @@ pub(super) async fn admin_rebuild_trivia_db(
             .ok_or_else(|| ApiError::not_found("Game not found"))?;
         game::require_kind(game, GameKind::Trivia)?;
     }
-    let bank = trivia::rebuild(&app.config.data_dir).map_err(|err| {
-        tracing::error!(error = %err, "could not rebuild trivia database");
-        ApiError::server("Could not rebuild trivia database")
-    })?;
+    let data_dir = app.config.data_dir.clone();
+    let bank = tokio::task::spawn_blocking(move || trivia::rebuild(&data_dir))
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "trivia database rebuild task failed");
+            ApiError::server("Could not rebuild trivia database")
+        })?
+        .map_err(|err| match err {
+            trivia::RebuildError::MissingSeed => ApiError::bad(
+                "Add trivia.json to the data directory before rebuilding: the existing database is the only copy of the current question bank",
+            ),
+            trivia::RebuildError::Failed(err) => {
+                tracing::error!(error = %err, "could not rebuild trivia database");
+                ApiError::server("Could not rebuild trivia database")
+            }
+        })?;
     let questions = bank.count;
     *app.bank() = bank;
     tracing::info!(game = %game_id, questions, "trivia database rebuilt");
-    let state = app.state.lock_state();
-    Ok(Json(build_state(&app, &state, Some(&game_id))))
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        let mut reconciled = 0;
+        {
+            let bank = app.bank();
+            for game in &mut state.games {
+                if game.kind == GameKind::Trivia
+                    && !game.started
+                    && bank.reconcile_config(&mut game.trivia.config)
+                {
+                    reconciled += 1;
+                }
+            }
+        }
+        if reconciled > 0 {
+            tracing::info!(
+                games = reconciled,
+                "adjusted trivia setup for the rebuilt bank"
+            );
+        }
+        let response = Json(build_state(&app, &state, Some(&game_id)));
+        let write = (reconciled > 0).then(|| queue_write(&app, &state));
+        (response, write)
+    };
+    if let Some(receiver) = write {
+        await_write(receiver).await?;
+    }
+    Ok(response)
 }
 
 pub(super) async fn admin_reveal(
@@ -532,13 +565,13 @@ pub(super) async fn admin_past_games(
         tracing::error!(error = %err, "could not read game archives");
         ApiError::server("Could not read past games")
     })?;
-    archives.sort_by(|a, b| {
-        b.game
-            .started_at
-            .cmp(&a.game.started_at)
-            .then(b.game.number.cmp(&a.game.number))
-    });
-    Ok(Json(archives.iter().map(past_game_view).collect()))
+    archives.sort_by_key(|archived| std::cmp::Reverse(archived.archive.game.number));
+    Ok(Json(
+        archives
+            .iter()
+            .map(|archived| past_game_view(&archived.archive))
+            .collect(),
+    ))
 }
 
 pub(super) async fn admin_logout_player(

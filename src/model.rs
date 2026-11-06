@@ -535,6 +535,7 @@ pub struct State {
 pub struct GameArchive {
     pub game: Game,
     pub categories: Categories,
+    #[serde(default)]
     pub archived_at: u64,
 }
 

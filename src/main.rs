@@ -83,6 +83,9 @@ async fn main() {
     for game in &mut state.games {
         game::recalc_status(game);
     }
+    if let Err(err) = store::renumber_games(&mut state, &config.data_dir) {
+        tracing::error!(error = %err, "could not reconcile game numbers");
+    }
     let bank = match trivia::load(&config.data_dir) {
         Ok(bank) => bank,
         Err(err) => {

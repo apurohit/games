@@ -10,7 +10,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::Router;
 use games::auth::LoginLimiter;
-use games::model::{Categories, State, Status};
+use games::model::{Categories, Game, GameKind, State, Status};
 use games::routes::build_router;
 use games::{trivia, AppState, Config, LockState};
 use http_body_util::BodyExt;
@@ -742,6 +742,22 @@ async fn create_trivia_game(server: &Server, password: &str, count: u8) -> Strin
     game_id
 }
 
+fn category_remaining(state: &Value, category: &str, difficulty: &str) -> u64 {
+    state["triviaCategoryCounts"]
+        .as_array()
+        .expect("category counts")
+        .iter()
+        .find(|entry| entry["name"] == json!(category))
+        .expect("category counts entry")["difficulties"]
+        .as_array()
+        .expect("difficulty counts")
+        .iter()
+        .find(|row| row["difficulty"] == json!(difficulty))
+        .expect("difficulty counts entry")["remaining"]
+        .as_u64()
+        .expect("remaining count")
+}
+
 fn game_question_ids(server: &Server, game_id: &str) -> Vec<String> {
     let bytes = std::fs::read(server.dir.path().join("state.json")).expect("state file");
     let state: Value = serde_json::from_slice(&bytes).expect("state json");
@@ -1128,11 +1144,22 @@ async fn clearing_the_trivia_cache_forgets_asked_questions() {
     );
 
     let admin = admin_cookie(&server).await;
+    let state = send(
+        &server.app,
+        request("GET", "/api/admin/state", None, &[&admin]),
+    )
+    .await;
+    assert_eq!(
+        category_remaining(&state.json, "Science", "easy"),
+        2,
+        "two of the four questions were dealt"
+    );
+
     let reply = send(
         &server.app,
         request(
             "POST",
-            &format!("/api/admin/games/{game_id}/trivia/clear-cache"),
+            &format!("/api/admin/trivia/clear-cache?game={game_id}"),
             None,
             &[&admin],
         ),
@@ -1140,6 +1167,11 @@ async fn clearing_the_trivia_cache_forgets_asked_questions() {
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
     assert_eq!(reply.json["selectedId"], json!(game_id));
+    assert_eq!(
+        category_remaining(&reply.json, "Science", "easy"),
+        4,
+        "clearing the cache makes the whole pool count as remaining again"
+    );
 
     {
         let state = server.state.state.lock_state();
@@ -1171,7 +1203,42 @@ async fn rebuilding_the_trivia_database_swaps_in_the_json_seed() {
     })
     .to_string();
     let server = server_with_trivia_seed(Some(&before));
+    let admin = admin_cookie(&server).await;
     let game_id = create_trivia_game(&server, "trivia-rebuild", 1).await;
+
+    // A lobby game configured against the old bank, left unstarted.
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/admin/games",
+            Some(json!({ "password": "trivia-lobby", "kind": "trivia" })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let lobby_id = reply.json["selectedId"]
+        .as_str()
+        .expect("selected game id")
+        .to_string();
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{lobby_id}/trivia"),
+            Some(json!({
+                "categories": ["Science"],
+                "difficulties": ["easy"],
+                "questionCount": 1,
+                "timed": false,
+                "seconds": 0,
+            })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
 
     let after = json!({
         "questions": [
@@ -1196,18 +1263,50 @@ async fn rebuilding_the_trivia_database_swaps_in_the_json_seed() {
     .to_string();
     std::fs::write(server.dir.path().join("trivia.json"), &after).expect("rewrite seed");
 
-    let admin = admin_cookie(&server).await;
     let reply = send(
         &server.app,
         request(
             "POST",
-            &format!("/api/admin/games/{game_id}/trivia/rebuild-db"),
+            &format!("/api/admin/games/{lobby_id}/trivia/rebuild-db"),
             None,
             &[&admin],
         ),
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(
+        reply.json["game"]["trivia"]["config"]["categories"],
+        json!(["History", "Music"]),
+        "a lobby configured for the old bank follows the rebuilt bank"
+    );
+    assert_eq!(reply.json["game"]["trivia"]["config"]["questionCount"], 1);
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{lobby_id}/start"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+
+    let saved: Value = serde_json::from_slice(
+        &std::fs::read(server.dir.path().join("state.json")).expect("state file"),
+    )
+    .expect("state json");
+    let saved_lobby = saved["games"]
+        .as_array()
+        .expect("games")
+        .iter()
+        .find(|game| game["id"] == json!(lobby_id))
+        .expect("lobby in state");
+    assert_eq!(
+        saved_lobby["trivia"]["config"]["categories"],
+        json!(["History", "Music"]),
+        "the reconciled setup is persisted"
+    );
 
     {
         let bank = server.state.bank();
@@ -1241,4 +1340,78 @@ async fn rebuilding_the_trivia_database_swaps_in_the_json_seed() {
     .await;
     assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(server.state.bank().count, 2);
+
+    // Without a seed file the rebuild is refused, so the database (the only
+    // copy of the current bank) is not replaced by the bundled questions.
+    std::fs::remove_file(server.dir.path().join("trivia.json")).expect("remove seed");
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/trivia/rebuild-db"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.text);
+    assert!(
+        reply.json["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("trivia.json")),
+        "{}",
+        reply.text
+    );
+    assert_eq!(server.state.bank().count, 2);
+}
+
+#[tokio::test]
+async fn trivia_maintenance_endpoints_require_admin() {
+    let server = server();
+    let game_id = create_trivia_game(&server, "trivia-guard", 1).await;
+    for path in [
+        "/api/admin/trivia/clear-cache".to_string(),
+        format!("/api/admin/games/{game_id}/trivia/rebuild-db"),
+    ] {
+        let reply = send(&server.app, request("POST", &path, None, &[])).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::UNAUTHORIZED,
+            "{path}: {}",
+            reply.text
+        );
+    }
+    let used = server.state.state.lock_state().trivia_usage.used.len();
+    assert_eq!(used, 1, "an unauthorized request must not clear the cache");
+}
+
+#[tokio::test]
+async fn past_games_are_listed_by_odometer_number_not_start_time() {
+    let server = server();
+    let mut first = Game::new(1, GameKind::Bingo, Categories::default());
+    first.id = "G-early".to_string();
+    first.started = true;
+    first.status = Status::Finished;
+    first.started_at = 2_000;
+    let mut second = Game::new(2, GameKind::Bingo, Categories::default());
+    second.id = "G-late".to_string();
+    second.started = true;
+    second.status = Status::Finished;
+    second.started_at = 1_000;
+    games::store::archive_game(&first, &first.categories, server.dir.path()).unwrap();
+    games::store::archive_game(&second, &second.categories, server.dir.path()).unwrap();
+
+    let admin = admin_cookie(&server).await;
+    let reply = send(
+        &server.app,
+        request("GET", "/api/admin/past-games", None, &[&admin]),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let games = reply.json.as_array().expect("past games");
+    assert_eq!(games.len(), 2);
+    assert_eq!(games[0]["number"], 2);
+    assert_eq!(games[0]["id"], "G-late");
+    assert_eq!(games[1]["number"], 1);
+    assert_eq!(games[1]["id"], "G-early");
 }

@@ -220,7 +220,7 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
             post(admin::admin_trivia_config),
         )
         .route(
-            "/api/admin/games/{gameId}/trivia/clear-cache",
+            "/api/admin/trivia/clear-cache",
             post(admin::admin_clear_trivia_cache),
         )
         .route(
