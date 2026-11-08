@@ -440,8 +440,6 @@ select {
   flex-direction: column;
 }
 
-#admin-game-content.terminal #winners-card { order: -1; }
-
 .trivia-config-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));

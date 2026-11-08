@@ -502,7 +502,6 @@
     $('call-panel').hidden = started && terminal;
     $('categories-card').hidden = started;
     $('admin-game-content').hidden = !started;
-    $('admin-game-content').classList.toggle('terminal', terminal);
     $('history-card').hidden = !started;
     $('last-call').hidden = !started;
     renderPlayers();
