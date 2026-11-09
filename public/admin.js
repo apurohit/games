@@ -181,8 +181,12 @@
   function renderClaims() {
     const earliestPending = {};
     for (const claim of state.claims) {
-      if (claim.status === 'pending' && !(claim.category in earliestPending)) {
-        earliestPending[claim.category] = claim.id;
+      if (claim.status !== 'pending') continue;
+      const current = earliestPending[claim.category];
+      if (!current
+          || claim.at < current.at
+          || (claim.at === current.at && claim.id < current.id)) {
+        earliestPending[claim.category] = claim;
       }
     }
 
@@ -199,7 +203,8 @@
       } else if (claim.status === 'winner') {
         action = `<button type="button" class="small ghost" data-clear="${esc(claim.category)}">Clear winner</button>`;
       }
-      const badge = earliestPending[claim.category] === claim.id
+      const badge = earliestPending[claim.category]
+        && earliestPending[claim.category].id === claim.id
         ? '<span class="badge">First caller</span>'
         : '';
       const reason = claim.reason ? `<span class="muted">${esc(claim.reason)}</span>` : '';

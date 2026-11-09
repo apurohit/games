@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::model::ClaimStatus;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CallView {
@@ -520,6 +522,21 @@ pub(super) fn claim_view(game: &Game, claim: &Claim) -> ClaimView {
     }
 }
 
+/// Admin display order: claims that still need an action first, newest first,
+/// then resolved claims newest first. Ties fall back to the claim id.
+fn ordered_claims(claims: &[Claim]) -> Vec<&Claim> {
+    let mut ordered: Vec<&Claim> = claims.iter().collect();
+    ordered.sort_by(|a, b| {
+        let a_pending = a.status == ClaimStatus::Pending;
+        let b_pending = b.status == ClaimStatus::Pending;
+        b_pending
+            .cmp(&a_pending)
+            .then_with(|| b.at.cmp(&a.at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    ordered
+}
+
 pub(super) fn build_player_state(
     game: &Game,
     player: &Player,
@@ -678,9 +695,8 @@ pub(super) fn build_admin_state(
                 categories: game.categories.clone(),
             },
             winners: winners_view(game),
-            claims: game
-                .claims
-                .iter()
+            claims: ordered_claims(&game.claims)
+                .into_iter()
                 .map(|claim| claim_view(game, claim))
                 .collect(),
             remaining: 75usize.saturating_sub(game.called.len()),
@@ -723,4 +739,52 @@ pub(super) fn trivia_timing(game: &Game) -> String {
 
 pub(super) fn choice_letter(choice: u8) -> char {
     (b'A' + choice) as char
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn claim(id: &str, category: Category, at: u64, status: ClaimStatus) -> Claim {
+        Claim {
+            id: id.to_string(),
+            player_id: "P-1".to_string(),
+            category,
+            at,
+            response_ms: Some(1_000),
+            status,
+            reason: None,
+        }
+    }
+
+    #[test]
+    fn admin_claims_are_pending_first_then_newest() {
+        let claims = vec![
+            claim("C-old-pending", Category::Row1, 100, ClaimStatus::Pending),
+            claim("C-winner", Category::Row2, 300, ClaimStatus::Winner),
+            claim("C-new-pending", Category::Row1, 200, ClaimStatus::Pending),
+            claim("C-rejected", Category::Row3, 150, ClaimStatus::Rejected),
+        ];
+        let ids: Vec<&str> = ordered_claims(&claims)
+            .into_iter()
+            .map(|claim| claim.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["C-new-pending", "C-old-pending", "C-winner", "C-rejected"]
+        );
+    }
+
+    #[test]
+    fn equal_claim_times_break_by_id() {
+        let claims = vec![
+            claim("C-b", Category::Row1, 100, ClaimStatus::Pending),
+            claim("C-a", Category::Row1, 100, ClaimStatus::Pending),
+        ];
+        let ids: Vec<&str> = ordered_claims(&claims)
+            .into_iter()
+            .map(|claim| claim.id.as_str())
+            .collect();
+        assert_eq!(ids, ["C-a", "C-b"]);
+    }
 }
