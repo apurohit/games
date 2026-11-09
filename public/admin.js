@@ -214,8 +214,9 @@
   }
 
   function renderHistory() {
-    $('history').innerHTML = state.game.called.length
-      ? state.game.called.map((call) => `<li><strong>${call.letter} ${call.n}</strong> <span class="muted">${fmtTime(call.at)}</span></li>`).join('')
+    const called = [...state.game.called].reverse();
+    $('history').innerHTML = called.length
+      ? called.map((call) => `<li><strong>${call.letter} ${call.n}</strong> <span class="muted">${fmtTime(call.at)}</span></li>`).join('')
       : '<li class="muted">No numbers called yet.</li>';
   }
 
