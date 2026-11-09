@@ -89,7 +89,8 @@ Keep the games service's port reachable only from Caddy. `TRUST_PROXY=true` make
 - Closing a game removes it from the dashboard. A started game is archived first; new logins to a finished game are rejected.
 - Numbers are drawn from 1-75. Columns are B (1-15), I (16-30), N (31-45), G (46-60), O (61-75). The center square is FREE.
 - Prizes: each row, each column, both diagonals, Full House, and Quick 5 / Jaldi 5 (any five marked). The enabled set is configurable (see above). Each enabled prize has one winner, and the game finishes when all are won.
-- Players daub called numbers on their own ticket and claim a prize. The admin sees claims in order and marks the first caller. Each claim also records its response time: the delay between the call that completed the winning pattern and the claim, shown in tenths of a second (for example `2.3s`).
+- Players daub called numbers on their own ticket and claim a prize. The admin sees claims live and the pending claim with the fastest response time for each prize is marked **Fastest**; the admin still confirms the winner. Each claim records its response time: the delay between the call that completed that player's winning pattern and the claim, shown in tenths of a second (for example `2.3s`).
+- The admin and player pages receive changes over a server-sent event stream, with two-second polling as a fallback.
 - Admin undo removes the last called number and any daubs of it; winners that no longer qualify are revoked. Clearing a winner lets the admin pick again.
 - Players can enter an optional display name at login; the admin sees it next to the 5-digit player ID in claims and winners. The name is a label only, not an authentication identity.
 - Tickets are tied to the browser session cookie plus the client IP. Clearing cookies or using a different browser creates a new player with new tickets.

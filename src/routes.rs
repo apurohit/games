@@ -21,6 +21,7 @@ use crate::trivia;
 use crate::{AppState, LockState};
 
 mod admin;
+mod events;
 mod pages;
 mod player;
 mod views;
@@ -93,6 +94,7 @@ fn tick_game(state: &mut GameState, game_id: &str) -> bool {
 /// Queue a consistent snapshot while the caller still holds the state lock.
 /// Drop the guard before awaiting the returned receiver.
 fn queue_write(app: &AppState, state: &GameState) -> oneshot::Receiver<std::io::Result<()>> {
+    let _ = app.events.send(());
     app.writer.enqueue(state.clone())
 }
 
@@ -189,6 +191,7 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
                 )),
         )
         .route("/api/player/logout", post(player::player_logout))
+        .route("/api/events", get(events::events))
         .route("/api/state", get(player::player_state))
         .route("/api/tickets", post(player::add_ticket))
         .route("/api/daub", post(player::daub))

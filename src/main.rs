@@ -115,6 +115,7 @@ async fn main() {
         bank: Mutex::new(bank),
         login_limiter: auth::LoginLimiter::new(),
         writer,
+        events: tokio::sync::broadcast::channel(64).0,
     });
     let app = routes::build_router(state.clone());
 

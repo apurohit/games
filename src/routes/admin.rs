@@ -464,6 +464,7 @@ pub(super) async fn admin_rebuild_trivia_db(
         })?;
     let questions = bank.count;
     *app.bank() = bank;
+    let _ = app.events.send(());
     tracing::info!(game = %game_id, questions, "trivia database rebuilt");
     let (response, write) = {
         let mut state = app.state.lock_state();

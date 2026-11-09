@@ -75,6 +75,7 @@ fn server_with_trivia_seed(seed: Option<&str>) -> Server {
         bank: Mutex::new(bank),
         login_limiter: LoginLimiter::new(),
         writer,
+        events: tokio::sync::broadcast::channel(64).0,
     });
     Server {
         app: build_router(state.clone()),
@@ -121,6 +122,21 @@ async fn send(app: &Router, request: Request<Body>) -> Reply {
         headers,
         json: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         text,
+    }
+}
+
+async fn next_sse_state_event(body: &mut Body) -> String {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(2), body.frame())
+            .await
+            .expect("SSE frame before timeout")
+            .expect("SSE body has a frame")
+            .expect("SSE frame is readable");
+        let bytes = frame.into_data().unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        if text.contains("event: state") {
+            return text;
+        }
     }
 }
 
@@ -1414,4 +1430,60 @@ async fn past_games_are_listed_by_odometer_number_not_start_time() {
     assert_eq!(games[0]["id"], "G-late");
     assert_eq!(games[1]["number"], 1);
     assert_eq!(games[1]["id"], "G-early");
+}
+
+#[tokio::test]
+async fn sse_requires_login_and_streams_state_events() {
+    let server = server();
+    let reply = send(&server.app, request("GET", "/api/events", None, &[])).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+
+    let admin = admin_cookie(&server).await;
+    let response = server
+        .app
+        .clone()
+        .oneshot(request("GET", "/api/events", None, &[&admin]))
+        .await
+        .expect("infallible");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .starts_with("text/event-stream"),
+        "unexpected content type"
+    );
+    let mut body = response.into_body();
+
+    let _game = create_bingo_game(&server).await;
+    let frame = next_sse_state_event(&mut body).await;
+    assert!(
+        frame.contains("event: state"),
+        "unexpected SSE frame: {frame:?}"
+    );
+}
+
+#[tokio::test]
+async fn sse_accepts_a_player_session() {
+    let server = server();
+    let _game = create_bingo_game(&server).await;
+    let player = player_cookie(&server, "ada").await;
+    let response = server
+        .app
+        .clone()
+        .oneshot(request("GET", "/api/events", None, &[&player]))
+        .await
+        .expect("infallible");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .starts_with("text/event-stream"),
+        "unexpected content type"
+    );
 }

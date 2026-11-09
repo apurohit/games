@@ -52,6 +52,7 @@ pub struct AppState {
     pub bank: Mutex<trivia::QuestionBank>,
     pub login_limiter: auth::LoginLimiter,
     pub writer: store::WriteQueue,
+    pub events: tokio::sync::broadcast::Sender<()>,
 }
 
 impl AppState {

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::*;
 
 use crate::model::ClaimStatus;
@@ -282,6 +284,7 @@ pub(super) struct AdminState {
     settings: SettingsView,
     winners: WinnersView,
     claims: Vec<ClaimView>,
+    fastest_claims: BTreeMap<&'static str, String>,
     remaining: usize,
     trivia_categories: Vec<String>,
     trivia_difficulties: Vec<TriviaDifficulty>,
@@ -537,6 +540,36 @@ fn ordered_claims(claims: &[Claim]) -> Vec<&Claim> {
     ordered
 }
 
+/// Pending claim with the smallest response time per category. Ties go to the
+/// earlier claim, then to the claim id.
+fn fastest_claims(claims: &[Claim]) -> BTreeMap<&'static str, String> {
+    let mut best: BTreeMap<&'static str, &Claim> = BTreeMap::new();
+    for claim in claims {
+        if claim.status != ClaimStatus::Pending {
+            continue;
+        }
+        let Some(response_ms) = claim.response_ms else {
+            continue;
+        };
+        let replace = match best.get(claim.category.key()) {
+            None => true,
+            Some(current) => {
+                let current_ms = current.response_ms.unwrap_or(u64::MAX);
+                response_ms < current_ms
+                    || (response_ms == current_ms
+                        && (claim.at < current.at
+                            || (claim.at == current.at && claim.id < current.id)))
+            }
+        };
+        if replace {
+            best.insert(claim.category.key(), claim);
+        }
+    }
+    best.into_iter()
+        .map(|(key, claim)| (key, claim.id.clone()))
+        .collect()
+}
+
 pub(super) fn build_player_state(
     game: &Game,
     player: &Player,
@@ -699,6 +732,7 @@ pub(super) fn build_admin_state(
                 .into_iter()
                 .map(|claim| claim_view(game, claim))
                 .collect(),
+            fastest_claims: fastest_claims(&game.claims),
             remaining: 75usize.saturating_sub(game.called.len()),
             trivia_categories: trivia_categories.to_vec(),
             trivia_difficulties: TRIVIA_DIFFICULTIES.to_vec(),
@@ -713,6 +747,7 @@ pub(super) fn build_admin_state(
             },
             winners: WinnersView::new(),
             claims: Vec::new(),
+            fastest_claims: BTreeMap::new(),
             remaining: 0,
             trivia_categories: trivia_categories.to_vec(),
             trivia_difficulties: TRIVIA_DIFFICULTIES.to_vec(),
@@ -786,5 +821,37 @@ mod tests {
             .map(|claim| claim.id.as_str())
             .collect();
         assert_eq!(ids, ["C-a", "C-b"]);
+    }
+
+    fn timed_claim(
+        id: &str,
+        category: Category,
+        at: u64,
+        response_ms: u64,
+        status: ClaimStatus,
+    ) -> Claim {
+        Claim {
+            id: id.to_string(),
+            player_id: "P-1".to_string(),
+            category,
+            at,
+            response_ms: Some(response_ms),
+            status,
+            reason: None,
+        }
+    }
+
+    #[test]
+    fn fastest_claim_per_category_uses_response_then_arrival() {
+        let claims = vec![
+            timed_claim("C-slow", Category::Row1, 100, 5_000, ClaimStatus::Pending),
+            timed_claim("C-fast", Category::Row1, 200, 1_000, ClaimStatus::Pending),
+            timed_claim("C-tie-later", Category::Row1, 300, 1_000, ClaimStatus::Pending),
+            timed_claim("C-other", Category::Row2, 50, 500, ClaimStatus::Pending),
+            timed_claim("C-won", Category::Row2, 25, 1, ClaimStatus::Winner),
+        ];
+        let fastest = fastest_claims(&claims);
+        assert_eq!(fastest.get("row1").map(String::as_str), Some("C-fast"));
+        assert_eq!(fastest.get("row2").map(String::as_str), Some("C-other"));
     }
 }

@@ -14,7 +14,10 @@
   const HINT_DURATION_MS = 5000;
 
   let state = null;
-  let pollTimer = null;
+  let liveSource = null;
+  let fallbackTimer = null;
+  let refreshTimer = null;
+  let stateEpoch = 0;
   let toastTimer = null;
   let hintNumbers = null;
   let hintTimer = null;
@@ -78,13 +81,10 @@
   }
 
   function showLogin() {
+    stopLiveUpdates();
     $('login-view').hidden = false;
     $('game-view').hidden = true;
     restorePlayerName();
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
   }
 
   function showGame() {
@@ -439,14 +439,18 @@
   }
 
   function applyState(next) {
+    stateEpoch += 1;
     state = next;
     showGame();
     render();
   }
 
   async function refresh() {
+    const request = ++stateEpoch;
     try {
-      applyState(await api('/api/state'));
+      const next = await api('/api/state');
+      if (request !== stateEpoch) return;
+      applyState(next);
     } catch (error) {
       if (error.status === 401) {
         showLogin();
@@ -456,8 +460,48 @@
     }
   }
 
-  function startPolling() {
-    if (!pollTimer) pollTimer = setInterval(refresh, 2000);
+  function stopLiveUpdates() {
+    if (liveSource) {
+      liveSource.close();
+      liveSource = null;
+    }
+    if (fallbackTimer) {
+      clearInterval(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (refreshTimer) {
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
+  }
+
+  function startFallbackPolling() {
+    if (!fallbackTimer) fallbackTimer = setInterval(refresh, 2000);
+  }
+
+  function scheduleRefresh() {
+    if (refreshTimer) return;
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      refresh();
+    }, 50);
+  }
+
+  function startLiveUpdates() {
+    stopLiveUpdates();
+    if (!('EventSource' in window)) {
+      startFallbackPolling();
+      return;
+    }
+    liveSource = new window.EventSource('/api/events');
+    liveSource.addEventListener('state', scheduleRefresh);
+    liveSource.addEventListener('open', () => {
+      if (fallbackTimer) {
+        clearInterval(fallbackTimer);
+        fallbackTimer = null;
+      }
+    });
+    liveSource.addEventListener('error', startFallbackPolling);
   }
 
   $('login-form').addEventListener('submit', async (event) => {
@@ -481,7 +525,7 @@
         }
       }
       await refresh();
-      startPolling();
+      startLiveUpdates();
       $('password').value = '';
     } catch (error) {
       errorElement.textContent = error.message;
@@ -588,7 +632,7 @@
     try {
       await loadMeta();
       applyState(await api('/api/state'));
-      startPolling();
+      startLiveUpdates();
     } catch (error) {
       showLogin();
       if (error.status !== 401) toast(error.message);

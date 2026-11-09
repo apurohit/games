@@ -15,7 +15,10 @@
   let state = null;
   let selectedId = null;
   let selectionEpoch = 0;
-  let pollTimer = null;
+  let liveSource = null;
+  let fallbackTimer = null;
+  let refreshTimer = null;
+  let stateEpoch = 0;
   let lastSpoken = null;
   let toastTimer = null;
   let catDirty = false;
@@ -104,12 +107,9 @@
   }
 
   function showLogin() {
+    stopLiveUpdates();
     $('admin-login').hidden = false;
     $('admin-app').hidden = true;
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
   }
 
   function showApp() {
@@ -179,17 +179,6 @@
   }
 
   function renderClaims() {
-    const earliestPending = {};
-    for (const claim of state.claims) {
-      if (claim.status !== 'pending') continue;
-      const current = earliestPending[claim.category];
-      if (!current
-          || claim.at < current.at
-          || (claim.at === current.at && claim.id < current.id)) {
-        earliestPending[claim.category] = claim;
-      }
-    }
-
     if (state.claims.length === 0) {
       setHtml($('claims'), '<p class="muted">No claims yet.</p>');
       return;
@@ -203,9 +192,8 @@
       } else if (claim.status === 'winner') {
         action = `<button type="button" class="small ghost" data-clear="${esc(claim.category)}">Clear winner</button>`;
       }
-      const badge = earliestPending[claim.category]
-        && earliestPending[claim.category].id === claim.id
-        ? '<span class="badge">First caller</span>'
+      const badge = state.fastestClaims[claim.category] === claim.id
+        ? '<span class="badge">Fastest</span>'
         : '';
       const reason = claim.reason ? `<span class="muted">${esc(claim.reason)}</span>` : '';
       const response = claim.responseMs == null ? '' : ` · ${elapsedLabel(claim.responseMs)} response`;
@@ -531,6 +519,7 @@
   }
 
   function applyState(next) {
+    stateEpoch += 1;
     const firstLoad = state === null;
     const gameChanged = state !== null && state.selectedId !== next.selectedId;
     state = next;
@@ -562,9 +551,10 @@
   async function refresh() {
     const query = selectedId ? `?game=${encodeURIComponent(selectedId)}` : '';
     const epoch = selectionEpoch;
+    const request = ++stateEpoch;
     try {
       const next = await api(`/api/admin/state${query}`);
-      if (epoch !== selectionEpoch) return;
+      if (epoch !== selectionEpoch || request !== stateEpoch) return;
       applyState(next);
     } catch (error) {
       if (error.status === 401) {
@@ -575,8 +565,48 @@
     }
   }
 
-  function startPolling() {
-    if (!pollTimer) pollTimer = setInterval(refresh, 2000);
+  function stopLiveUpdates() {
+    if (liveSource) {
+      liveSource.close();
+      liveSource = null;
+    }
+    if (fallbackTimer) {
+      clearInterval(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (refreshTimer) {
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
+  }
+
+  function startFallbackPolling() {
+    if (!fallbackTimer) fallbackTimer = setInterval(refresh, 2000);
+  }
+
+  function scheduleRefresh() {
+    if (refreshTimer) return;
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      refresh();
+    }, 50);
+  }
+
+  function startLiveUpdates() {
+    stopLiveUpdates();
+    if (!('EventSource' in window)) {
+      startFallbackPolling();
+      return;
+    }
+    liveSource = new window.EventSource('/api/events');
+    liveSource.addEventListener('state', scheduleRefresh);
+    liveSource.addEventListener('open', () => {
+      if (fallbackTimer) {
+        clearInterval(fallbackTimer);
+        fallbackTimer = null;
+      }
+    });
+    liveSource.addEventListener('error', startFallbackPolling);
   }
 
   async function post(suffix) {
@@ -598,7 +628,7 @@
         body: JSON.stringify({ password: $('admin-password').value }),
       });
       await refresh();
-      startPolling();
+      startLiveUpdates();
       $('admin-password').value = '';
     } catch (error) {
       errorElement.textContent = error.message;
@@ -875,7 +905,7 @@
     try {
       await loadMeta();
       await refresh();
-      startPolling();
+      startLiveUpdates();
     } catch (error) {
       showLogin();
       toast(error.message);
