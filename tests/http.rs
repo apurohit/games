@@ -51,9 +51,20 @@ fn server() -> Server {
 }
 
 fn server_with_trivia_seed(seed: Option<&str>) -> Server {
+    server_with_seeds(seed, None)
+}
+
+fn server_with_buddy_seed(seed: &str) -> Server {
+    server_with_seeds(None, Some(seed))
+}
+
+fn server_with_seeds(trivia_seed: Option<&str>, buddy_seed: Option<&str>) -> Server {
     let dir = tempfile::tempdir().expect("temp dir");
-    if let Some(seed) = seed {
+    if let Some(seed) = trivia_seed {
         std::fs::write(dir.path().join("trivia.json"), seed).expect("write trivia seed");
+    }
+    if let Some(seed) = buddy_seed {
+        std::fs::write(dir.path().join("buddy.json"), seed).expect("write buddy seed");
     }
     let config = Config {
         admin_password: "admin-pass".to_string(),
@@ -68,11 +79,13 @@ fn server_with_trivia_seed(seed: Option<&str>) -> Server {
         login_delay: Duration::ZERO,
     };
     let bank = trivia::load(dir.path()).expect("bundled trivia seed");
+    let buddy_bank = games::buddy::load(dir.path()).expect("bundled buddy seed");
     let writer = games::store::WriteQueue::start(dir.path().to_path_buf());
     let state = Arc::new(AppState {
         state: Mutex::new(State::new()),
         config,
         bank: Mutex::new(bank),
+        buddy_bank: Mutex::new(buddy_bank),
         login_limiter: LoginLimiter::new(),
         writer,
         events: tokio::sync::broadcast::channel(64).0,
@@ -85,7 +98,17 @@ fn server_with_trivia_seed(seed: Option<&str>) -> Server {
 }
 
 fn request(method: &str, uri: &str, body: Option<Value>, cookies: &[&str]) -> Request<Body> {
-    let mut cookie = format!("games_sid={SID}");
+    request_with_sid(method, uri, body, SID, cookies)
+}
+
+fn request_with_sid(
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    sid: &str,
+    cookies: &[&str],
+) -> Request<Body> {
+    let mut cookie = format!("games_sid={sid}");
     for extra in cookies {
         cookie.push_str("; ");
         cookie.push_str(extra);
@@ -1486,4 +1509,458 @@ async fn sse_accepts_a_player_session() {
             .starts_with("text/event-stream"),
         "unexpected content type"
     );
+}
+
+const BUDDY_SEED: &str = r#"{
+  "questions": [
+    {"id":"g1","prompt":"Generic question?","choices":["A","B"]},
+    {"id":"c1","prompt":"Couple question?","tag":"couple","choices":["A","B"]},
+    {"id":"f1","prompt":"Friends question?","tag":"friends","choices":["A","B"]}
+  ]
+}"#;
+
+const SID_A: &str = "11111111111111111111111111111111";
+const SID_B: &str = "22222222222222222222222222222222";
+
+async fn player_login_with_sid(server: &Server, sid: &str, name: &str, password: &str) -> String {
+    let reply = send(
+        &server.app,
+        request_with_sid(
+            "POST",
+            "/api/player/login",
+            Some(json!({ "password": password, "username": name })),
+            sid,
+            &[],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    cookie(&reply.headers, "games_player")
+}
+
+async fn buddy_player_state(server: &Server, sid: &str, player: &str) -> Reply {
+    send(
+        &server.app,
+        request_with_sid("GET", "/api/state", None, sid, &[player]),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn buddy_quiz_pairs_answer_grade_and_finish() {
+    let server = server_with_buddy_seed(BUDDY_SEED);
+    let admin = admin_cookie(&server).await;
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/admin/games",
+            Some(json!({ "password": "game-one", "kind": "buddy-quiz" })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let game_id = reply.json["selectedId"]
+        .as_str()
+        .expect("selected game id")
+        .to_string();
+    assert_eq!(reply.json["game"]["kind"], "buddy-quiz");
+    assert_eq!(reply.json["game"]["buddy"]["config"]["questionCount"], 1);
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/buddy"),
+            Some(json!({ "questionCount": 2, "tags": ["couple"] })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let tags: Vec<&str> = reply.json["buddyTags"]
+        .as_array()
+        .expect("buddy tags")
+        .iter()
+        .map(|tag| tag["name"].as_str().expect("tag name"))
+        .collect();
+    assert!(tags.contains(&"couple"), "{tags:?}");
+    assert!(tags.contains(&"friends"), "{tags:?}");
+    assert_eq!(reply.json["buddyGenericCount"], 1);
+    assert_eq!(reply.json["game"]["buddy"]["config"]["questionCount"], 2);
+    assert_eq!(
+        reply.json["game"]["buddy"]["config"]["tags"],
+        json!(["couple"])
+    );
+
+    let a_cookie = player_login_with_sid(&server, SID_A, "ada", "game-one").await;
+    let b_cookie = player_login_with_sid(&server, SID_B, "bo", "game-one").await;
+    let a_state = buddy_player_state(&server, SID_A, &a_cookie).await;
+    let b_state = buddy_player_state(&server, SID_B, &b_cookie).await;
+    let a_id = a_state.json["me"]["id"]
+        .as_str()
+        .expect("player a id")
+        .to_string();
+    let b_id = b_state.json["me"]["id"]
+        .as_str()
+        .expect("player b id")
+        .to_string();
+
+    let reply = send(
+        &server.app,
+        request_with_sid(
+            "POST",
+            "/api/buddy/select",
+            Some(json!({ "buddyId": b_id })),
+            SID_A,
+            &[&a_cookie],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["buddy"]["selected"]["id"], json!(b_id));
+    assert!(reply.json["buddy"]["buddy"].is_null());
+
+    let reply = send(
+        &server.app,
+        request_with_sid(
+            "POST",
+            "/api/buddy/select",
+            Some(json!({ "buddyId": a_id })),
+            SID_B,
+            &[&b_cookie],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["buddy"]["buddy"]["id"], json!(a_id));
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/start"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["game"]["buddy"]["phase"], "idle");
+    assert_eq!(
+        reply.json["game"]["buddy"]["pairs"]
+            .as_array()
+            .expect("pairs")
+            .len(),
+        1
+    );
+    assert_eq!(
+        reply.json["game"]["buddy"]["pairs"][0]["players"]
+            .as_array()
+            .expect("pair players")
+            .len(),
+        2
+    );
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/buddy/pick-pair"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["game"]["buddy"]["phase"], "playing");
+    let turn = &reply.json["game"]["buddy"]["turn"];
+    assert_eq!(turn["entries"].as_array().expect("entries").len(), 2);
+    let first_prompt = turn["prompt"].as_str().expect("prompt").to_string();
+    assert!(
+        first_prompt == "Generic question?" || first_prompt == "Couple question?",
+        "unexpected prompt {first_prompt}"
+    );
+
+    // A answers first: A sees their own answer but not B's.
+    let reply = send(
+        &server.app,
+        request_with_sid(
+            "POST",
+            "/api/buddy/answer",
+            Some(json!({ "question": 0, "choice": 0 })),
+            SID_A,
+            &[&a_cookie],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["buddy"]["turn"]["bothAnswered"], false);
+    let entries = reply.json["buddy"]["turn"]["entries"]
+        .as_array()
+        .expect("entries");
+    let mine = entries
+        .iter()
+        .find(|entry| entry["player"]["id"] == json!(a_id))
+        .expect("own entry");
+    assert_eq!(mine["answer"]["choice"], 0);
+    let partner = entries
+        .iter()
+        .find(|entry| entry["player"]["id"] == json!(b_id))
+        .expect("partner entry");
+    assert!(partner["answer"].is_null(), "{partner}");
+
+    // B answers: both answers become visible to both players.
+    let reply = send(
+        &server.app,
+        request_with_sid(
+            "POST",
+            "/api/buddy/answer",
+            Some(json!({ "question": 0, "choice": 0 })),
+            SID_B,
+            &[&b_cookie],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["buddy"]["turn"]["bothAnswered"], true);
+    for entry in reply.json["buddy"]["turn"]["entries"]
+        .as_array()
+        .expect("entries")
+    {
+        assert_eq!(entry["answer"]["choice"], 0);
+    }
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/buddy/grade"),
+            Some(json!({ "question": 0, "playerId": a_id, "grade": "correct" })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["game"]["buddy"]["turn"]["bothGraded"], false);
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/buddy/grade"),
+            Some(json!({ "question": 0, "playerId": b_id, "grade": "correct" })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["game"]["buddy"]["turn"]["bothGraded"], true);
+    assert_eq!(reply.json["game"]["buddy"]["turn"]["jointPointsHalf"], 4);
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/buddy/next-question"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["game"]["buddy"]["turn"]["number"], 2);
+
+    for (sid, player) in [(SID_A, &a_cookie), (SID_B, &b_cookie)] {
+        let reply = send(
+            &server.app,
+            request_with_sid(
+                "POST",
+                "/api/buddy/answer",
+                Some(json!({ "question": 1, "choice": 0 })),
+                sid,
+                &[player.as_str()],
+            ),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    }
+    for player_id in [&a_id, &b_id] {
+        let reply = send(
+            &server.app,
+            request(
+                "POST",
+                &format!("/api/admin/games/{game_id}/buddy/grade"),
+                Some(json!({ "question": 1, "playerId": player_id, "grade": "correct" })),
+                &[&admin],
+            ),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    }
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/buddy/next-question"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json["game"]["status"], "finished");
+    assert_eq!(reply.json["game"]["buddy"]["phase"], "done");
+    let results = &reply.json["game"]["buddy"]["results"];
+    let pairs = results["pairs"].as_array().expect("result pairs");
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0]["winner"], true);
+    assert_eq!(pairs[0]["jointPointsHalf"], 8);
+    let mut prompts: Vec<String> = pairs[0]["questions"]
+        .as_array()
+        .expect("result questions")
+        .iter()
+        .map(|question| question["prompt"].as_str().expect("prompt").to_string())
+        .collect();
+    prompts.sort();
+    assert_eq!(
+        prompts,
+        [
+            "Couple question?".to_string(),
+            "Generic question?".to_string()
+        ]
+    );
+
+    let reply = send(
+        &server.app,
+        request("GET", "/api/admin/past-games", None, &[&admin]),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let archived = reply
+        .json
+        .as_array()
+        .expect("past games")
+        .iter()
+        .find(|game| game["id"] == json!(game_id))
+        .expect("archived buddy game");
+    assert!(!archived["buddy"].is_null(), "{archived}");
+    assert_eq!(archived["buddy"]["pairs"][0]["jointPointsHalf"], 8);
+}
+
+#[tokio::test]
+async fn buddy_quiz_rejects_early_start_answer_and_advance() {
+    let server = server_with_buddy_seed(BUDDY_SEED);
+    let admin = admin_cookie(&server).await;
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            "/api/admin/games",
+            Some(json!({ "password": "game-one", "kind": "buddy-quiz" })),
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let game_id = reply.json["selectedId"]
+        .as_str()
+        .expect("selected game id")
+        .to_string();
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/start"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.text);
+    assert_eq!(
+        reply.json["error"],
+        "At least one mutual buddy pair is required"
+    );
+
+    let a_cookie = player_login_with_sid(&server, SID_A, "ada", "game-one").await;
+    let b_cookie = player_login_with_sid(&server, SID_B, "bo", "game-one").await;
+    let a_state = buddy_player_state(&server, SID_A, &a_cookie).await;
+    let b_state = buddy_player_state(&server, SID_B, &b_cookie).await;
+    let a_id = a_state.json["me"]["id"]
+        .as_str()
+        .expect("player a id")
+        .to_string();
+    let b_id = b_state.json["me"]["id"]
+        .as_str()
+        .expect("player b id")
+        .to_string();
+    for (sid, player, target) in [(SID_A, &a_cookie, &b_id), (SID_B, &b_cookie, &a_id)] {
+        let reply = send(
+            &server.app,
+            request_with_sid(
+                "POST",
+                "/api/buddy/select",
+                Some(json!({ "buddyId": target })),
+                sid,
+                &[player.as_str()],
+            ),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    }
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/start"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+
+    let reply = send(
+        &server.app,
+        request_with_sid(
+            "POST",
+            "/api/buddy/answer",
+            Some(json!({ "question": 0, "choice": 0 })),
+            SID_A,
+            &[&a_cookie],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.text);
+    assert_eq!(reply.json["error"], "No pair is answering");
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/buddy/pick-pair"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+
+    let reply = send(
+        &server.app,
+        request(
+            "POST",
+            &format!("/api/admin/games/{game_id}/buddy/next-question"),
+            None,
+            &[&admin],
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.text);
+    assert_eq!(reply.json["error"], "Grade both players before advancing");
 }

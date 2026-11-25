@@ -7,3 +7,4 @@ pub const PAST_GAMES_JS: &str = include_str!("../public/past-games.js");
 pub const STYLE_CSS: &str = include_str!("../public/style.css");
 pub const ROBOTS_TXT: &str = include_str!("../public/robots.txt");
 pub const TRIVIA_SEED_JSON: &str = include_str!("../public/trivia-questions.json");
+pub const BUDDY_SEED_JSON: &str = include_str!("../public/buddy-questions.json");

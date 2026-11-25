@@ -379,16 +379,190 @@
     renderTriviaSummary(trivia.summary);
   }
 
-  function showGameKind() {
-    const trivia = state.kind === 'trivia';
-    $('game-kind').hidden = false;
-    $('game-kind').textContent = trivia ? 'Trivia' : 'Bingo';
-    for (const id of ['tickets', 'hint', 'claim-card', 'call-panel', 'numbers-card', 'winners-card']) {
-      $(id).hidden = trivia;
+  function buddyLabel(person) {
+    if (!person) return '<span class="muted">—</span>';
+    return person.name
+      ? `<strong>${esc(person.name)}</strong> <span class="muted">#${esc(person.id)}</span>`
+      : `<strong>#${esc(person.id)}</strong>`;
+  }
+
+  function halfPoints(half) {
+    return `${(Number(half) || 0) / 2}`;
+  }
+
+  const GRADE_LABELS = { correct: 'Correct', partial: 'Partial', wrong: 'Wrong' };
+
+  function gradeLabel(grade) {
+    return GRADE_LABELS[grade] || grade;
+  }
+
+  function buddyChoiceLabel(choices, index) {
+    const text = esc(choices[index] === undefined ? '' : choices[index]);
+    return choices.length === 2 ? text : `${'ABCD'[index]}. ${text}`;
+  }
+
+  function buddyAnswerLabel(choices, answer) {
+    if (!answer) return '<span class="muted">No answer yet</span>';
+    if (answer.choice !== null && answer.choice !== undefined) {
+      return buddyChoiceLabel(choices, answer.choice);
     }
-    if (trivia) {
+    return esc(answer.text || '');
+  }
+
+  function buddyResultsHtml(results) {
+    if (!results || !results.pairs || !results.pairs.length) {
+      return '<p class="muted">No pairs played.</p>';
+    }
+    return results.pairs.map((pair, index) => {
+      const names = pair.players.map(buddyLabel).join(' &amp; ');
+      const points = pair.players
+        .map((player, seat) => `${buddyLabel(player)} ${halfPoints(pair.playerPointsHalf[seat])}`)
+        .join(' · ');
+      const winner = pair.winner ? ' <span class="badge">Winner</span>' : '';
+      const questions = pair.questions.length
+        ? `<ol>${pair.questions.map((question) => {
+          const tag = question.tag ? ` <span class="buddy-tag">${esc(question.tag)}</span>` : '';
+          const entries = question.entries.map((entry) => (
+            `<li>${buddyLabel(entry.player)} — ${entry.answer
+              ? buddyAnswerLabel(question.choices, entry.answer)
+              : '<span class="muted">No answer</span>'} ${entry.grade ? `<span class="badge">${esc(gradeLabel(entry.grade))}</span>` : ''}</li>`
+          )).join('');
+          return `<li><div class="buddy-result-question">Q${question.number}. ${esc(question.prompt)}${tag}</div><ul>${entries}</ul></li>`;
+        }).join('')}</ol>`
+        : '<p class="muted">No questions were asked.</p>';
+      return `<details class="buddy-result" ${pair.winner ? 'open' : ''}>
+        <summary><strong>${index + 1}.</strong> ${names} <span class="buddy-result-points">${halfPoints(pair.jointPointsHalf)} pts</span>${winner}</summary>
+        <div class="muted">${points}</div>
+        ${questions}
+      </details>`;
+    }).join('');
+  }
+
+  function renderBuddyLobby(buddy) {
+    let status;
+    if (buddy.buddy) {
+      status = `You and ${buddyLabel(buddy.buddy)} are paired.`;
+    } else if (buddy.selected) {
+      status = `You picked ${buddyLabel(buddy.selected)}. Waiting for them to pick you back.`;
+    } else {
+      status = 'Pick a buddy. You are paired when they pick you too.';
+    }
+    if (buddy.incoming && buddy.incoming.length) {
+      status += ` Picked you: ${buddy.incoming.map(buddyLabel).join(', ')}.`;
+    }
+    setHtml($('buddy-lobby-status'), status);
+
+    const html = buddy.candidates.length
+      ? buddy.candidates.map((candidate) => {
+        const classes = ['buddy-candidate'];
+        if (candidate.selectedByMe) classes.push('selected');
+        const badges = [
+          candidate.selectedByMe ? '<span class="badge">Your pick</span>' : '',
+          candidate.pickedMe ? '<span class="badge">Picked you</span>' : '',
+        ].filter(Boolean).join(' ');
+        return `<button type="button" class="${classes.join(' ')}" data-buddy-id="${esc(candidate.id)}">${buddyLabel(candidate)} ${badges}</button>`;
+      }).join('')
+      : '<p class="muted">No other players have joined yet.</p>';
+    setHtml($('buddy-candidates'), html);
+    $('buddy-clear').hidden = !buddy.selected;
+  }
+
+  function renderBuddyWaiting(buddy) {
+    let text;
+    if (!buddy.buddy && !buddy.pairPhase) {
+      text = 'You are not in a buddy pair for this game.';
+    } else if (buddy.pairPhase === 'done') {
+      text = 'Your pair has finished; waiting for the remaining pairs.';
+    } else if (buddy.waitingFor && buddy.waitingFor.length) {
+      text = `Waiting for ${buddy.waitingFor.map(buddyLabel).join(' and ')}'s turn.`;
+    } else {
+      text = 'Waiting for the admin to pick the next pair.';
+    }
+    setHtml($('buddy-waiting-text'), text);
+  }
+
+  function renderBuddyTurn(buddy) {
+    const turn = buddy.turn;
+    if (!turn) {
+      $('buddy-card').hidden = true;
+      $('buddy-waiting').hidden = false;
+      setHtml($('buddy-waiting-text'), 'Waiting for the admin to pick the next pair.');
+      return;
+    }
+    $('buddy-card').hidden = false;
+    $('buddy-progress').textContent = `Question ${turn.number} of ${turn.total}`;
+    $('buddy-tag').textContent = turn.tag || 'Generic';
+    setHtml($('buddy-partner'), buddyLabel(buddy.buddy));
+    setText($('buddy-prompt'), turn.prompt);
+
+    const mine = turn.entries.find((entry) => entry.player.id === state.me.id);
+    const answered = Boolean(mine && mine.answer);
+    if (turn.choices && turn.choices.length) {
+      setHtml($('buddy-choices'), turn.choices.map((choice, index) => {
+        const classes = ['choice'];
+        if (answered && mine.answer.choice === index) classes.push('selected');
+        const letter = turn.choices.length === 2
+          ? ''
+          : `<span class="choice-letter">${'ABCD'[index]}</span>`;
+        const disabled = answered ? 'disabled' : '';
+        return `<button type="button" class="${classes.join(' ')}" data-buddy-choice="${index}" ${disabled}>${letter}<span class="choice-text">${esc(choice)}</span></button>`;
+      }).join(''));
+      $('buddy-text-form').hidden = true;
+    } else {
+      setHtml($('buddy-choices'), '');
+      $('buddy-text-form').hidden = answered;
+    }
+
+    setHtml($('buddy-answers'), `<div class="buddy-entries">${turn.entries.map((entry) => {
+      const grade = entry.grade ? `<span class="badge">${esc(gradeLabel(entry.grade))}</span>` : '';
+      return `<div class="buddy-entry">${buddyLabel(entry.player)}<span class="buddy-answer">${buddyAnswerLabel(turn.choices, entry.answer)}</span>${grade}</div>`;
+    }).join('')}</div>`);
+
+    if (turn.bothGraded) {
+      setHtml($('buddy-score'), `<div class="label">Score</div><div>${turn.entries.map((entry, seat) => (
+        `${buddyLabel(entry.player)} ${halfPoints(turn.playerPointsHalf[seat])}`
+      )).join(' · ')} · <strong>Joint ${halfPoints(turn.jointPointsHalf)}</strong></div>`);
+    } else {
+      setHtml($('buddy-score'), '');
+    }
+  }
+
+  function renderBuddy() {
+    const buddy = state.buddy;
+    if (!buddy) return;
+    if (buddy.phase === 'lobby') {
+      $('buddy-lobby').hidden = false;
+      renderBuddyLobby(buddy);
+      return;
+    }
+    if (buddy.phase === 'playing') {
+      renderBuddyTurn(buddy);
+      return;
+    }
+    if (buddy.phase === 'done') {
+      $('buddy-results').hidden = false;
+      $('buddy-results-title').textContent = 'Final results';
+      setHtml($('buddy-results-list'), buddyResultsHtml(buddy.results));
+      return;
+    }
+    $('buddy-waiting').hidden = false;
+    renderBuddyWaiting(buddy);
+  }
+
+  function showGameKind() {
+    const kind = state.kind;
+    $('game-kind').hidden = false;
+    $('game-kind').textContent = kind === 'trivia'
+      ? 'Trivia'
+      : kind === 'buddy-quiz' ? 'Buddy Quiz' : 'Bingo';
+    const bingo = kind === 'bingo';
+    for (const id of ['tickets', 'hint', 'claim-card', 'call-panel', 'numbers-card', 'winners-card']) {
+      $(id).hidden = !bingo;
+    }
+    if (!bingo) {
       $('won-card').hidden = true;
     }
+    $('trivia-card').hidden = kind !== 'trivia';
   }
 
   function render() {
@@ -406,6 +580,19 @@
 
     $('hint').disabled = !state.game.started;
     $('hint').classList.toggle('active', hintNumbers !== null);
+
+    for (const id of ['buddy-lobby', 'buddy-waiting', 'buddy-card', 'buddy-results']) {
+      $(id).hidden = true;
+    }
+
+    if (state.kind === 'buddy-quiz') {
+      $('waiting').hidden = true;
+      $('game-content').hidden = true;
+      $('trivia-card').hidden = true;
+      stopTriviaTimer();
+      renderBuddy();
+      return;
+    }
 
     $('waiting').hidden = state.game.started;
     $('game-content').hidden = !state.game.started;
@@ -624,6 +811,78 @@
     } catch (error) {
       toast(error.message);
       refresh();
+    }
+  });
+
+  $('buddy-candidates').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-buddy-id]');
+    if (!button || button.disabled || !state) return;
+    button.disabled = true;
+    try {
+      applyState(await api('/api/buddy/select', {
+        method: 'POST',
+        body: JSON.stringify({ buddyId: button.dataset.buddyId }),
+      }));
+    } catch (error) {
+      toast(error.message);
+      refresh();
+    }
+  });
+
+  $('buddy-clear').addEventListener('click', async () => {
+    $('buddy-clear').disabled = true;
+    try {
+      applyState(await api('/api/buddy/select', {
+        method: 'POST',
+        body: JSON.stringify({ buddyId: null }),
+      }));
+    } catch (error) {
+      toast(error.message);
+      refresh();
+    } finally {
+      $('buddy-clear').disabled = false;
+    }
+  });
+
+  $('buddy-choices').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-buddy-choice]');
+    if (!button || button.disabled || !state || !state.buddy || !state.buddy.turn) return;
+    button.disabled = true;
+    try {
+      applyState(await api('/api/buddy/answer', {
+        method: 'POST',
+        body: JSON.stringify({
+          question: state.buddy.turn.number - 1,
+          choice: Number(button.dataset.buddyChoice),
+        }),
+      }));
+    } catch (error) {
+      toast(error.message);
+      refresh();
+    }
+  });
+
+  $('buddy-text-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!state || !state.buddy || !state.buddy.turn) return;
+    const text = $('buddy-text').value.trim();
+    if (!text) {
+      toast('Type an answer');
+      return;
+    }
+    const button = $('buddy-text-form').querySelector('button');
+    button.disabled = true;
+    try {
+      applyState(await api('/api/buddy/answer', {
+        method: 'POST',
+        body: JSON.stringify({ question: state.buddy.turn.number - 1, text }),
+      }));
+      $('buddy-text').value = '';
+    } catch (error) {
+      toast(error.message);
+      refresh();
+    } finally {
+      button.disabled = false;
     }
   });
 

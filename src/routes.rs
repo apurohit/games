@@ -10,11 +10,12 @@ use tokio::sync::oneshot;
 
 use crate::assets;
 use crate::auth::{self, ApiError, SessionId};
+use crate::buddy;
 use crate::game;
 use crate::model::{
-    now_ms, Call, Categories, Category, Claim, Game, GameArchive, GameKind, Player,
-    State as GameState, Status, Ticket, TriviaConfig, TriviaDifficulty, TriviaPhase, TriviaUsage,
-    CATEGORY_ORDER, TRIVIA_DIFFICULTIES,
+    now_ms, BuddyConfig, BuddyGrade, Call, Categories, Category, Claim, Game, GameArchive,
+    GameKind, Player, State as GameState, Status, Ticket, TriviaConfig, TriviaDifficulty,
+    TriviaPhase, TriviaUsage, CATEGORY_ORDER, TRIVIA_DIFFICULTIES,
 };
 use crate::store;
 use crate::trivia;
@@ -197,6 +198,8 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
         .route("/api/daub", post(player::daub))
         .route("/api/claim", post(player::claim))
         .route("/api/trivia/answer", post(player::trivia_answer))
+        .route("/api/buddy/select", post(player::buddy_select))
+        .route("/api/buddy/answer", post(player::buddy_answer))
         .route(
             "/api/admin/login",
             post(admin::admin_login)
@@ -237,6 +240,22 @@ pub fn build_router(state: Arc<AppState>) -> axum::Router {
         .route(
             "/api/admin/games/{gameId}/next-question",
             post(admin::admin_next_question),
+        )
+        .route(
+            "/api/admin/games/{gameId}/buddy",
+            post(admin::admin_buddy_config),
+        )
+        .route(
+            "/api/admin/games/{gameId}/buddy/pick-pair",
+            post(admin::admin_buddy_pick_pair),
+        )
+        .route(
+            "/api/admin/games/{gameId}/buddy/grade",
+            post(admin::admin_buddy_grade),
+        )
+        .route(
+            "/api/admin/games/{gameId}/buddy/next-question",
+            post(admin::admin_buddy_next_question),
         )
         .route("/api/admin/games/{gameId}/call", post(admin::admin_call))
         .route(

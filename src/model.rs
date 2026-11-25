@@ -55,6 +55,8 @@ pub enum GameKind {
     #[default]
     Bingo,
     Trivia,
+    #[serde(rename = "buddy-quiz")]
+    BuddyQuiz,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -475,6 +477,94 @@ impl TriviaUsage {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BuddyPairPhase {
+    #[default]
+    Pending,
+    Answering,
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BuddyGrade {
+    Wrong,
+    Partial,
+    Correct,
+}
+
+impl BuddyGrade {
+    /// Half points, so grading stays integral until the UI divides by two.
+    pub fn points_half(self) -> u32 {
+        match self {
+            BuddyGrade::Wrong => 0,
+            BuddyGrade::Partial => 1,
+            BuddyGrade::Correct => 2,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuddyConfig {
+    pub question_count: u8,
+    pub tags: Vec<String>,
+}
+
+impl Default for BuddyConfig {
+    fn default() -> Self {
+        BuddyConfig {
+            question_count: 5,
+            tags: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BuddyQuestion {
+    pub id: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub choices: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BuddyAnswer {
+    #[serde(default)]
+    pub choice: Option<u8>,
+    #[serde(default)]
+    pub text: Option<String>,
+    pub at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuddyPair {
+    pub players: Vec<String>,
+    pub questions: Vec<BuddyQuestion>,
+    pub current: usize,
+    pub phase: BuddyPairPhase,
+    /// Answers per question, keyed by player session key.
+    pub answers: Vec<BTreeMap<String, BuddyAnswer>>,
+    /// Grades per question, keyed by player session key.
+    pub grades: Vec<BTreeMap<String, BuddyGrade>>,
+    pub started_at: u64,
+    pub finished_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuddyState {
+    pub config: BuddyConfig,
+    /// Player session key -> selected buddy's player id.
+    pub selections: BTreeMap<String, String>,
+    pub pairs: Vec<BuddyPair>,
+    pub current_pair: Option<usize>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Game {
     pub id: String,
@@ -487,6 +577,8 @@ pub struct Game {
     pub kind: GameKind,
     #[serde(default)]
     pub trivia: TriviaState,
+    #[serde(default)]
+    pub buddy: BuddyState,
     pub called: Vec<Call>,
     pub players: BTreeMap<String, Player>,
     pub claims: Vec<Claim>,
@@ -508,6 +600,7 @@ impl Game {
             status: Status::Active,
             kind,
             trivia: TriviaState::default(),
+            buddy: BuddyState::default(),
             called: Vec::new(),
             players: BTreeMap::new(),
             claims: Vec::new(),

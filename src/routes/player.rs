@@ -323,6 +323,103 @@ pub(super) async fn claim(
 }
 
 #[derive(Deserialize)]
+pub(super) struct BuddySelectBody {
+    #[serde(default, rename = "buddyId")]
+    buddy_id: Option<String>,
+}
+
+pub(super) async fn buddy_select(
+    AxumState(app): AxumState<Arc<AppState>>,
+    Extension(SessionId(sid)): Extension<SessionId>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<BuddySelectBody>,
+) -> Result<Json<PlayerState>, ApiError> {
+    let (game_id, key, ip) = player_identity(&app, &headers, &sid, addr)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        ensure_player_persisted(&app, &mut state, &game_id, &key, &ip)?;
+        {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            buddy::select_buddy(game, &key, body.buddy_id.as_deref())?;
+        }
+        let (game, player) = player_in_game(&state, &game_id, &key)?;
+        let name = player.name.clone().unwrap_or_else(|| player.id.clone());
+        tracing::info!(
+            game = %game.id,
+            number = game.number,
+            player = %player.id,
+            name = %name,
+            buddy = body.buddy_id.as_deref().unwrap_or("none"),
+            "buddy selection saved"
+        );
+        let response = Json(build_player_state(
+            game,
+            player,
+            &key,
+            app.config.tickets_per_player,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+pub(super) struct BuddyAnswerBody {
+    question: usize,
+    #[serde(default)]
+    choice: Option<u8>,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+pub(super) async fn buddy_answer(
+    AxumState(app): AxumState<Arc<AppState>>,
+    Extension(SessionId(sid)): Extension<SessionId>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<BuddyAnswerBody>,
+) -> Result<Json<PlayerState>, ApiError> {
+    let (game_id, key, ip) = player_identity(&app, &headers, &sid, addr)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        ensure_player_persisted(&app, &mut state, &game_id, &key, &ip)?;
+        {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            buddy::answer(game, &key, body.question, body.choice, body.text.as_deref())?;
+        }
+        let (game, player) = player_in_game(&state, &game_id, &key)?;
+        let name = player.name.clone().unwrap_or_else(|| player.id.clone());
+        let total = buddy::current_pair(game)
+            .map(|pair| pair.questions.len())
+            .unwrap_or(0);
+        tracing::info!(
+            game = %game.id,
+            number = game.number,
+            player = %player.id,
+            name = %name,
+            question = body.question + 1,
+            total,
+            choice = ?body.choice,
+            text = body.text.as_deref().unwrap_or(""),
+            "buddy answer submitted"
+        );
+        let response = Json(build_player_state(
+            game,
+            player,
+            &key,
+            app.config.tickets_per_player,
+        ));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+#[derive(Deserialize)]
 pub(super) struct TriviaAnswerBody {
     question: usize,
     choice: u8,

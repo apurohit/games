@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use games::model::{random_hex, State};
-use games::{auth, config_from_env, game, model, routes, store, trivia, AppState};
+use games::{auth, buddy, config_from_env, game, model, routes, store, trivia, AppState};
 
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -93,6 +93,13 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    let buddy_bank = match buddy::load(&config.data_dir) {
+        Ok(bank) => bank,
+        Err(err) => {
+            tracing::error!(error = %err, "FATAL: buddy question bank");
+            std::process::exit(1);
+        }
+    };
     config.session_secret = resolve_secret(&mut state, &config.data_dir);
     if let Err(err) = store::save(&state, &config.data_dir) {
         tracing::error!(error = %err, "could not persist initial state");
@@ -113,6 +120,7 @@ async fn main() {
         state: Mutex::new(state),
         config,
         bank: Mutex::new(bank),
+        buddy_bank: Mutex::new(buddy_bank),
         login_limiter: auth::LoginLimiter::new(),
         writer,
         events: tokio::sync::broadcast::channel(64).0,

@@ -1,6 +1,6 @@
 # Games
 
-A self-hosted games server for two game kinds: **Bingo** (one admin draws numbers, players get a 5x5 ticket and daub only numbers that have been called) and **Trivia** (players answer a timed or untimed set of questions). Each game is entered with its own password.
+A self-hosted games server for three game kinds: **Bingo** (one admin draws numbers, players get a 5x5 ticket and daub only numbers that have been called), **Trivia** (players answer a timed or untimed set of questions) and **Buddy Quiz** (players pair up and answer questions about each other, graded by the admin). Each game is entered with its own password.
 
 ## Run with Docker
 
@@ -135,6 +135,25 @@ sqlite3 data/trivia.db 'select category, count(*) from questions group by 1 orde
 If `<DATA_DIR>/trivia.json` exists but cannot be read or parsed and no database exists, startup fails with the file path instead of silently falling back to the bundled bank. `public/trivia-questions-samples.json` is a 20-question example bank you can copy to `<DATA_DIR>/trivia.json` as a starting point.
 
 Questions already asked on the same trivia day are skipped until the fresh pool is exhausted, so consecutive games do not repeat questions. The day boundary is UTC by default; set `TRIVIA_DAY_OFFSET_MINUTES` (see **Configuration**) to align it with local midnight. The **Admin → Trivia maintenance → Clear question cache** button forgets those recorded ids, so the next game may ask questions that were already used.
+
+## Buddy Quiz games
+
+The admin can create a **Buddy Quiz** game from the **Games** panel. Players join with the game password, then each picks a buddy from the logged-in players. A pair exists only when both players pick each other; everyone else sits out. Pairing locks when the game starts.
+
+Before starting, choose the question count per pair (1-50) and any question tags to include. The admin then picks the next pair at random; the two players answer one question at a time, and the admin grades each answer as **Wrong** (0 points), **Partial** (½ point) or **Correct** (1 point). A pair's joint score is the sum of both players' points, and the pair with the highest joint score wins; tied top pairs are co-winners. Each pair gets a fresh random draw, so different pairs may see some of the same questions. The game finishes when every pair has played and is archived under **Past games** with the ranked pairs and per-question answers and grades.
+
+By default the app uses the bundled bank in `public/buddy-questions.json`. To use custom questions, write `<DATA_DIR>/buddy.json` with the same shape:
+
+```json
+{
+  "questions": [
+    { "id": "bq-1", "prompt": "What is your buddy's favorite color?", "choices": ["Red", "Blue", "Green", "Yellow"] },
+    { "id": "bq-2", "tag": "couple", "prompt": "Where did you and your buddy go on your first date?" }
+  ]
+}
+```
+
+`id` and `prompt` must be non-empty and ids unique. `tag` is optional and trimmed. `choices` may be omitted or empty for a free-text answer, otherwise it must contain exactly two or four non-empty strings for a single-selection answer. Untagged questions are generic and always eligible; tagged questions are only drawn once the admin selects their tag. The bank is read at startup, so restart the server after editing `<DATA_DIR>/buddy.json`. There is no timer: questions stay open until the admin grades both players and advances.
 
 ## Local development
 

@@ -17,6 +17,64 @@
       : `<strong>${esc(id)}</strong>`;
   }
 
+  function buddyLabel(person) {
+    if (!person) return '<span class="muted">—</span>';
+    return playerLabel(person.name, person.id);
+  }
+
+  function halfPoints(half) {
+    return `${(Number(half) || 0) / 2}`;
+  }
+
+  const GRADE_LABELS = { correct: 'Correct', partial: 'Partial', wrong: 'Wrong' };
+
+  function gradeLabel(grade) {
+    return GRADE_LABELS[grade] || grade;
+  }
+
+  function buddyChoiceLabel(choices, index) {
+    const text = esc(choices[index] === undefined ? '' : choices[index]);
+    return choices.length === 2 ? text : `${'ABCD'[index]}. ${text}`;
+  }
+
+  function buddyAnswerLabel(choices, answer) {
+    if (!answer) return '<span class="muted">No answer</span>';
+    if (answer.choice !== null && answer.choice !== undefined) {
+      return buddyChoiceLabel(choices, answer.choice);
+    }
+    return esc(answer.text || '');
+  }
+
+  function buddyBlock(results) {
+    if (!results) return '';
+    const pairs = results.pairs || [];
+    if (!pairs.length) {
+      return '<div class="label">Buddy results</div><p class="muted">No pairs played.</p>';
+    }
+    const rows = pairs.map((pair) => {
+      const names = pair.players.map(buddyLabel).join(' &amp; ');
+      const points = pair.players
+        .map((player, seat) => `${buddyLabel(player)} ${halfPoints(pair.playerPointsHalf[seat])}`)
+        .join(' · ');
+      const winner = pair.winner ? ' <span class="badge">Winner</span>' : '';
+      const questions = pair.questions.length
+        ? `<ol>${pair.questions.map((question) => {
+          const tag = question.tag ? ` <span class="buddy-tag">${esc(question.tag)}</span>` : '';
+          const entries = question.entries.map((entry) => (
+            `<li>${buddyLabel(entry.player)} — ${buddyAnswerLabel(question.choices, entry.answer)} ${entry.grade ? `<span class="badge">${esc(gradeLabel(entry.grade))}</span>` : ''}</li>`
+          )).join('');
+          return `<li><div class="buddy-result-question">Q${question.number}. ${esc(question.prompt)}${tag}</div><ul>${entries}</ul></li>`;
+        }).join('')}</ol>`
+        : '<p class="muted">No questions were asked.</p>';
+      return `<details class="buddy-result" ${pair.winner ? 'open' : ''}>
+        <summary>${names} <span class="buddy-result-points">${halfPoints(pair.jointPointsHalf)} pts</span>${winner}</summary>
+        <div class="muted">${points}</div>
+        ${questions}
+      </details>`;
+    }).join('');
+    return `<div class="label">Buddy results</div><div class="buddy-results">${rows}</div>`;
+  }
+
   function triviaBlock(summary) {
     if (!summary) return '';
     const scores = summary.scores || [];
@@ -51,6 +109,7 @@
 
   function renderGame(game) {
     const isTrivia = game.kind === 'trivia';
+    const isBuddy = game.kind === 'buddy-quiz';
     const winners = Object.entries(game.winners);
     const winnerRows = winners.length
       ? winners.map(([key, winner]) => (
@@ -63,15 +122,19 @@
     const status = game.status === 'finished' ? 'Finished' : 'Ended early';
     const summary = isTrivia
       ? `${game.questionCount} questions · ${game.players.length} ${game.players.length === 1 ? 'player' : 'players'}`
-      : `${game.calledCount} numbers called · ${game.claims.length} ${game.claims.length === 1 ? 'claim' : 'claims'} · ${game.players.length} ${game.players.length === 1 ? 'player' : 'players'}`;
-    const winnersBlock = isTrivia
+      : isBuddy
+        ? `${game.questionCount} questions · ${game.buddy ? game.buddy.pairs.length : 0} pairs · ${game.players.length} ${game.players.length === 1 ? 'player' : 'players'}`
+        : `${game.calledCount} numbers called · ${game.claims.length} ${game.claims.length === 1 ? 'claim' : 'claims'} · ${game.players.length} ${game.players.length === 1 ? 'player' : 'players'}`;
+    const winnersBlock = (isTrivia || isBuddy)
       ? ''
       : `<div class="label">Winners</div>
       <ul class="winners-list">${winnerRows}</ul>`;
     const triviaSummary = isTrivia ? triviaBlock(game.trivia) : '';
+    const buddySummary = isBuddy ? buddyBlock(game.buddy) : '';
+    const kindLabel = isTrivia ? 'Trivia' : isBuddy ? 'Buddy Quiz' : 'Bingo';
 
     return `<article class="card">
-      <h2>Game ${game.number} <span class="muted">${esc(game.id)}</span> <span class="status-pill">${isTrivia ? 'Trivia' : 'Bingo'}</span></h2>
+      <h2>Game ${game.number} <span class="muted">${esc(game.id)}</span> <span class="status-pill">${kindLabel}</span></h2>
       <div class="game-meta muted">
         <div>${status}</div>
         <div>Started ${fmtTime(game.startedAt)}</div>
@@ -80,6 +143,7 @@
       </div>
       ${winnersBlock}
       ${triviaSummary}
+      ${buddySummary}
       <div class="label">Players</div>
       <p class="muted">${players}</p>
     </article>`;

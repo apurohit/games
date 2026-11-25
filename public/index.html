@@ -53,6 +53,36 @@
         </div>
       </section>
 
+      <section id="buddy-lobby" class="card" hidden>
+        <h2>Pair with a buddy</h2>
+        <p id="buddy-lobby-status" class="muted" aria-live="polite"></p>
+        <div id="buddy-candidates" class="buddy-candidates"></div>
+        <button id="buddy-clear" class="ghost" type="button" hidden>Clear my pick</button>
+      </section>
+
+      <section id="buddy-waiting" class="card" hidden>
+        <h2>Buddy Quiz</h2>
+        <p id="buddy-waiting-text" class="muted" aria-live="polite"></p>
+      </section>
+
+      <section id="buddy-card" class="card" hidden>
+        <div class="label"><span id="buddy-progress">—</span> · <span id="buddy-tag">Generic</span> · with <span id="buddy-partner">—</span></div>
+        <h2 id="buddy-prompt" aria-live="polite">—</h2>
+        <div id="buddy-choices" class="trivia-choices"></div>
+        <form id="buddy-text-form" hidden>
+          <label for="buddy-text">Your answer</label>
+          <textarea id="buddy-text" maxlength="200" rows="3"></textarea>
+          <button type="submit">Submit answer</button>
+        </form>
+        <div id="buddy-answers" aria-live="polite"></div>
+        <div id="buddy-score" class="buddy-score"></div>
+      </section>
+
+      <section id="buddy-results" class="card" hidden>
+        <h2 id="buddy-results-title">Final results</h2>
+        <div id="buddy-results-list" aria-live="polite"></div>
+      </section>
+
       <section id="waiting" class="card" role="status" hidden>
         <h2>Awaiting new game…</h2>
         <p class="muted">The admin will start the next game shortly.</p>

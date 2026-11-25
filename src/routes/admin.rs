@@ -3,9 +3,30 @@ use super::*;
 
 fn build_state(app: &AppState, state: &GameState, selected: Option<&str>) -> AdminState {
     let used = trivia::used_today(state, app.config.trivia_day_offset);
-    let bank = app.bank();
-    let counts = bank.category_counts(&used);
-    build_admin_state(state, selected, &bank.categories, &counts)
+    let (categories, counts) = {
+        let bank = app.bank();
+        (bank.categories.clone(), bank.category_counts(&used))
+    };
+    let (buddy_tags, buddy_generic_count) = {
+        let bank = app.buddy_bank();
+        let tags = bank
+            .tag_counts
+            .iter()
+            .map(|(name, total)| BuddyTagCountView {
+                name: name.clone(),
+                total: *total,
+            })
+            .collect::<Vec<_>>();
+        (tags, bank.generic_count)
+    };
+    build_admin_state(
+        state,
+        selected,
+        &categories,
+        &counts,
+        &buddy_tags,
+        buddy_generic_count,
+    )
 }
 
 pub(super) async fn admin_login(
@@ -104,6 +125,13 @@ pub(super) async fn admin_create_game(
     if body.kind == GameKind::Trivia && bank_count == 0 {
         return Err(ApiError::bad("No trivia questions are configured"));
     }
+    let (buddy_config, buddy_count) = {
+        let bank = app.buddy_bank();
+        (bank.initial_config(), bank.questions.len())
+    };
+    if body.kind == GameKind::BuddyQuiz && buddy_count == 0 {
+        return Err(ApiError::bad("No buddy questions are configured"));
+    }
     let categories = app.config.categories.clone().unwrap_or_default();
     let (response, write) = {
         let mut state = app.state.lock_state();
@@ -117,6 +145,9 @@ pub(super) async fn admin_create_game(
                     timed: false,
                     seconds: 15,
                 };
+            }
+            if body.kind == GameKind::BuddyQuiz {
+                game.buddy.config = buddy_config;
             }
             (game.id.clone(), game.number)
         };
@@ -200,6 +231,7 @@ pub(super) async fn admin_start(
                 &app.bank(),
                 trivia::day_of(now_ms(), app.config.trivia_day_offset),
             )?,
+            GameKind::BuddyQuiz => buddy::start_game(&mut state, &game_id, &app.buddy_bank())?,
         };
         tracing::info!(game = %game_id, number, "game started");
         if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
@@ -548,6 +580,172 @@ pub(super) async fn admin_next_question(
             tracing::info!(game = %game_id, number, "game finished");
         } else if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
             log_trivia_question_started(game);
+        }
+        let response = Json(build_state(&app, &state, Some(&game_id)));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+pub(super) struct BuddyConfigBody {
+    #[serde(rename = "questionCount")]
+    question_count: u8,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+pub(super) async fn admin_buddy_config(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+    Json(body): Json<BuddyConfigBody>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            buddy::set_config(
+                game,
+                BuddyConfig {
+                    question_count: body.question_count,
+                    tags: body.tags,
+                },
+                &app.buddy_bank(),
+            )?;
+        }
+        if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+            tracing::info!(
+                game = %game.id,
+                number = game.number,
+                questions = game.buddy.config.question_count,
+                tags = ?game.buddy.config.tags,
+                "buddy configuration saved"
+            );
+        }
+        let response = Json(build_state(&app, &state, Some(&game_id)));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_buddy_pick_pair(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            buddy::pick_pair(game, &app.buddy_bank())?;
+        }
+        if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+            if let Some(pair) = buddy::current_pair(game) {
+                let id_for = |key: &String| {
+                    game.players
+                        .get(key)
+                        .map(|player| player.id.clone())
+                        .unwrap_or_else(|| key.clone())
+                };
+                let first = pair.players.first().map(id_for).unwrap_or_default();
+                let second = pair.players.get(1).map(id_for).unwrap_or_default();
+                tracing::info!(
+                    game = %game.id,
+                    number = game.number,
+                    first = %first,
+                    second = %second,
+                    questions = pair.questions.len(),
+                    "buddy pair picked"
+                );
+            }
+        }
+        let response = Json(build_state(&app, &state, Some(&game_id)));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+pub(super) struct BuddyGradeBody {
+    question: usize,
+    #[serde(rename = "playerId")]
+    player_id: String,
+    grade: BuddyGrade,
+}
+
+pub(super) async fn admin_buddy_grade(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+    Json(body): Json<BuddyGradeBody>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            buddy::grade(game, body.question, &body.player_id, body.grade)?;
+        }
+        if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+            tracing::info!(
+                game = %game.id,
+                number = game.number,
+                player = %body.player_id,
+                question = body.question + 1,
+                grade = ?body.grade,
+                "buddy answer graded"
+            );
+        }
+        let response = Json(build_state(&app, &state, Some(&game_id)));
+        let write = queue_write(&app, &state);
+        (response, write)
+    };
+    await_write(write).await?;
+    Ok(response)
+}
+
+pub(super) async fn admin_buddy_next_question(
+    AxumState(app): AxumState<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(game_id): Path<String>,
+) -> Result<Json<AdminState>, ApiError> {
+    auth::require_admin(&app, &headers)?;
+    let (response, write) = {
+        let mut state = app.state.lock_state();
+        let (finished, number) = {
+            let game = game::get_game_mut(&mut state, &game_id)?;
+            let finished = buddy::next_question(game)?;
+            (finished, game.number)
+        };
+        if finished {
+            if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+                if let Err(err) = store::archive_game(game, &game.categories, &app.config.data_dir)
+                {
+                    tracing::error!(game = %game.id, error = %err, "could not archive finished game");
+                }
+            }
+            tracing::info!(game = %game_id, number, "game finished");
+        } else if let Some(game) = state.games.iter().find(|game| game.id == game_id) {
+            if let Some(pair) = buddy::current_pair(game) {
+                tracing::info!(
+                    game = %game.id,
+                    number = game.number,
+                    question = pair.current + 1,
+                    total = pair.questions.len(),
+                    "buddy question started"
+                );
+            } else {
+                tracing::info!(game = %game.id, number = game.number, "buddy pair finished");
+            }
         }
         let response = Json(build_state(&app, &state, Some(&game_id)));
         let write = queue_write(&app, &state);

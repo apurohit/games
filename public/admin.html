@@ -46,6 +46,7 @@
           <select id="new-game-kind">
             <option value="bingo">Bingo</option>
             <option value="trivia">Trivia</option>
+            <option value="buddy-quiz">Buddy Quiz</option>
           </select>
           <input id="new-game-password" type="password" placeholder="Game password" autocomplete="new-password" maxlength="64" required>
           <button type="submit">Create game</button>
@@ -113,6 +114,22 @@
         </div>
       </section>
 
+      <section class="card" id="buddy-config-card" hidden>
+        <h2>Buddy Quiz setup</h2>
+        <p class="muted">Players pick each other in the lobby. Only mutual pairs play; unpaired players sit out.</p>
+        <div class="row buddy-actions">
+          <label>Questions per pair <input id="buddy-question-count" type="number" min="1" max="50" value="5"></label>
+        </div>
+        <div class="label">Question tags</div>
+        <div id="buddy-tag-toggles" class="toggles"></div>
+        <p id="buddy-generic-count" class="muted"></p>
+        <div id="buddy-pairings" class="buddy-pairings" aria-live="polite"></div>
+        <div class="row buddy-actions">
+          <button id="start-buddy-game" type="button">Start Buddy Quiz</button>
+          <button id="save-buddy-config" class="ghost" type="button">Save buddy setup</button>
+        </div>
+      </section>
+
       <section class="card" id="trivia-maintenance-card" hidden>
         <h2>Trivia maintenance</h2>
         <p class="muted">Clear the same-day question cache to allow repeats, or rebuild the SQLite database from the JSON seed.</p>
@@ -134,6 +151,24 @@
           <button id="reveal-question" type="button">Reveal</button>
           <button id="next-question" type="button">Next question</button>
         </div>
+      </section>
+
+      <section class="card" id="buddy-console" hidden>
+        <h2>Buddy Quiz · <span id="buddy-console-title">—</span></h2>
+        <div class="label"><span id="buddy-console-progress">—</span> · <span id="buddy-console-tag">Generic</span></div>
+        <p id="buddy-console-prompt" aria-live="polite">—</p>
+        <div id="buddy-entries" aria-live="polite"></div>
+        <div class="row buddy-actions">
+          <button id="buddy-pick-pair" type="button">Pick next pair</button>
+          <button id="buddy-next-question" type="button">Next question</button>
+        </div>
+        <div class="label">Pairs</div>
+        <div id="buddy-pair-list" aria-live="polite"></div>
+      </section>
+
+      <section class="card" id="buddy-results-card" hidden>
+        <h2>Buddy Quiz results</h2>
+        <div id="buddy-results" aria-live="polite"></div>
       </section>
 
       <div id="admin-game-content">

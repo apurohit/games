@@ -4,9 +4,9 @@ use rand::seq::{IndexedRandom, SliceRandom};
 
 use crate::auth::{self, ApiError};
 use crate::model::{
-    now_ms, random_claim_id, random_player_id, random_ticket_id, Call, Categories, Category, Claim,
-    ClaimReason, ClaimStatus, Game, GameKind, Player, State, Status, Ticket, TriviaPhase,
-    CATEGORY_ORDER,
+    now_ms, random_claim_id, random_player_id, random_ticket_id, BuddyPairPhase, Call, Categories,
+    Category, Claim, ClaimReason, ClaimStatus, Game, GameKind, Player, State, Status, Ticket,
+    TriviaPhase, CATEGORY_ORDER,
 };
 
 pub fn require_kind(game: &Game, kind: GameKind) -> Result<(), ApiError> {
@@ -429,6 +429,7 @@ pub fn logout_player(game: &mut Game, player_id: &str) -> Result<(), ApiError> {
         .find(|(_, player)| player.id == player_id)
         .map(|(key, _)| key.clone())
         .ok_or_else(|| ApiError::not_found("Player not found"))?;
+    crate::buddy::forget_player(game, &key);
     game.players.remove(&key);
     Ok(())
 }
@@ -440,6 +441,7 @@ pub fn logout_all_players(game: &mut Game) -> Result<(), ApiError> {
         ));
     }
     game.players.clear();
+    game.buddy.selections.clear();
     Ok(())
 }
 
@@ -635,6 +637,21 @@ fn revoke_and_restore(game: &mut Game) {
 pub fn recalc_status(game: &mut Game) {
     if game.kind == GameKind::Trivia {
         game.status = if game.started && game.trivia.phase == TriviaPhase::Done {
+            Status::Finished
+        } else {
+            Status::Active
+        };
+        return;
+    }
+    if game.kind == GameKind::BuddyQuiz {
+        let finished = game.started
+            && !game.buddy.pairs.is_empty()
+            && game
+                .buddy
+                .pairs
+                .iter()
+                .all(|pair| pair.phase == BuddyPairPhase::Done);
+        game.status = if finished {
             Status::Finished
         } else {
             Status::Active

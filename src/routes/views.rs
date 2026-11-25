@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+use crate::buddy;
 use crate::model::ClaimStatus;
+use crate::model::{BuddyAnswer, BuddyConfig, BuddyGrade, BuddyPair, BuddyPairPhase};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +63,7 @@ pub(super) struct GameAdminView {
     last_call: Option<CallView>,
     players: Vec<PlayerView>,
     trivia: Option<TriviaAdminView>,
+    buddy: Option<BuddyAdminView>,
 }
 
 #[derive(Serialize)]
@@ -86,6 +89,7 @@ pub(super) struct PastGameView {
     claims: Vec<ClaimView>,
     winners: WinnersView,
     trivia: Option<TriviaSummaryView>,
+    buddy: Option<BuddyResultsView>,
 }
 
 #[derive(Serialize)]
@@ -211,6 +215,168 @@ pub(super) struct TriviaAdminView {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyPersonView {
+    id: String,
+    name: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyConfigView {
+    question_count: u8,
+    tags: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyAnswerView {
+    choice: Option<u8>,
+    text: Option<String>,
+    at: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyAnswerEntryView {
+    player: BuddyPersonView,
+    answer: Option<BuddyAnswerView>,
+    grade: Option<BuddyGrade>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyTurnView {
+    number: usize,
+    total: usize,
+    prompt: String,
+    tag: Option<String>,
+    choices: Vec<String>,
+    /// Exactly two, in pair order.
+    entries: Vec<BuddyAnswerEntryView>,
+    /// Cumulative half points for the pair, aligned to `entries`.
+    player_points_half: Vec<u32>,
+    joint_points_half: u32,
+    both_answered: bool,
+    both_graded: bool,
+    is_last_question: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyQuestionResultView {
+    number: usize,
+    prompt: String,
+    tag: Option<String>,
+    choices: Vec<String>,
+    entries: Vec<BuddyAnswerEntryView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyPairResultView {
+    players: Vec<BuddyPersonView>,
+    player_points_half: Vec<u32>,
+    joint_points_half: u32,
+    winner: bool,
+    questions: Vec<BuddyQuestionResultView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyResultsView {
+    pairs: Vec<BuddyPairResultView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyCandidateView {
+    id: String,
+    name: Option<String>,
+    selected_by_me: bool,
+    picked_me: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddySelectionView {
+    player: BuddyPersonView,
+    target: Option<BuddyPersonView>,
+    mutual: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyPairAdminView {
+    players: Vec<BuddyPersonView>,
+    phase: BuddyPairPhase,
+    joint_points_half: u32,
+    question_number: usize,
+    question_total: usize,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum BuddyPlayerPhase {
+    Lobby,
+    Playing,
+    Waiting,
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum BuddyAdminPhase {
+    Lobby,
+    Idle,
+    Playing,
+    Done,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyPlayerView {
+    phase: BuddyPlayerPhase,
+    config: BuddyConfigView,
+    /// Lobby only.
+    candidates: Vec<BuddyCandidateView>,
+    selected: Option<BuddyPersonView>,
+    /// Everyone who picked me, in the lobby.
+    incoming: Vec<BuddyPersonView>,
+    /// Mutual partner in the lobby, locked partner after the start.
+    buddy: Option<BuddyPersonView>,
+    /// Null when unpaired.
+    pair_phase: Option<BuddyPairPhase>,
+    /// The active pair when my pair is not on stage.
+    waiting_for: Vec<BuddyPersonView>,
+    /// My pair's active question.
+    turn: Option<BuddyTurnView>,
+    results: Option<BuddyResultsView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyAdminView {
+    phase: BuddyAdminPhase,
+    config: BuddyConfigView,
+    /// Lobby only.
+    selections: Vec<BuddySelectionView>,
+    mutual_pairs: usize,
+    pairs: Vec<BuddyPairAdminView>,
+    turn: Option<BuddyTurnView>,
+    can_pick_pair: bool,
+    can_advance: bool,
+    results: Option<BuddyResultsView>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuddyTagCountView {
+    pub(super) name: String,
+    pub(super) total: usize,
+}
+
+#[derive(Serialize)]
 pub(super) struct SettingsView {
     categories: Categories,
 }
@@ -256,6 +422,7 @@ pub(super) struct PlayerState {
     winners: WinnersView,
     kind: GameKind,
     trivia: Option<TriviaPlayerView>,
+    buddy: Option<BuddyPlayerView>,
     me: MeView,
 }
 
@@ -272,6 +439,8 @@ pub(super) struct GameSummary {
     called_count: usize,
     question_count: usize,
     current_question: usize,
+    buddy_pairs_done: usize,
+    buddy_pairs_total: usize,
     has_password: bool,
 }
 
@@ -289,6 +458,8 @@ pub(super) struct AdminState {
     trivia_categories: Vec<String>,
     trivia_difficulties: Vec<TriviaDifficulty>,
     trivia_category_counts: Vec<TriviaCategoryCountView>,
+    buddy_tags: Vec<BuddyTagCountView>,
+    buddy_generic_count: usize,
 }
 
 #[derive(Serialize)]
@@ -475,6 +646,359 @@ pub(super) fn build_trivia_admin_view(game: &Game) -> Option<TriviaAdminView> {
     })
 }
 
+pub(super) fn buddy_config_view(config: &BuddyConfig) -> BuddyConfigView {
+    BuddyConfigView {
+        question_count: config.question_count,
+        tags: config.tags.clone(),
+    }
+}
+
+fn buddy_person(game: &Game, key: &str) -> BuddyPersonView {
+    match game.players.get(key) {
+        Some(player) => BuddyPersonView {
+            id: player.id.clone(),
+            name: player.name.clone(),
+        },
+        None => BuddyPersonView {
+            id: key.to_string(),
+            name: None,
+        },
+    }
+}
+
+fn buddy_person_by_id(game: &Game, id: &str) -> BuddyPersonView {
+    match game.players.values().find(|player| player.id == id) {
+        Some(player) => BuddyPersonView {
+            id: player.id.clone(),
+            name: player.name.clone(),
+        },
+        None => BuddyPersonView {
+            id: id.to_string(),
+            name: None,
+        },
+    }
+}
+
+fn buddy_answer_view(answer: &BuddyAnswer) -> BuddyAnswerView {
+    BuddyAnswerView {
+        choice: answer.choice,
+        text: answer.text.clone(),
+        at: answer.at,
+    }
+}
+
+/// The active question for a pair. `viewer` is the player asking: their own
+/// answer is always visible, the partner's only once both answered, and grades
+/// only once both are graded. `None` builds the unmasked admin view.
+pub(super) fn buddy_turn_view(
+    game: &Game,
+    pair: &BuddyPair,
+    viewer: Option<&str>,
+) -> Option<BuddyTurnView> {
+    if pair.phase != BuddyPairPhase::Answering {
+        return None;
+    }
+    let question = pair.questions.get(pair.current)?;
+    let answers = pair.answers.get(pair.current);
+    let grades = pair.grades.get(pair.current);
+    let both_answered = pair
+        .players
+        .iter()
+        .all(|key| answers.is_some_and(|map| map.contains_key(key)));
+    let both_graded = pair
+        .players
+        .iter()
+        .all(|key| grades.is_some_and(|map| map.contains_key(key)));
+    let points = buddy::pair_points(pair);
+    let entries = pair
+        .players
+        .iter()
+        .map(|key| {
+            let answer_visible = viewer.is_none_or(|me| key == me || both_answered);
+            let grade_visible = viewer.is_none() || both_graded;
+            BuddyAnswerEntryView {
+                player: buddy_person(game, key),
+                answer: if answer_visible {
+                    answers.and_then(|map| map.get(key)).map(buddy_answer_view)
+                } else {
+                    None
+                },
+                grade: if grade_visible {
+                    grades.and_then(|map| map.get(key)).copied()
+                } else {
+                    None
+                },
+            }
+        })
+        .collect();
+    Some(BuddyTurnView {
+        number: pair.current + 1,
+        total: pair.questions.len(),
+        prompt: question.prompt.clone(),
+        tag: question.tag.clone(),
+        choices: question.choices.clone(),
+        entries,
+        player_points_half: points.clone(),
+        joint_points_half: points.iter().sum(),
+        both_answered,
+        both_graded,
+        is_last_question: pair.current + 1 >= pair.questions.len(),
+    })
+}
+
+fn buddy_question_result(
+    game: &Game,
+    pair: &BuddyPair,
+    index: usize,
+) -> Option<BuddyQuestionResultView> {
+    let question = pair.questions.get(index)?;
+    let answers = pair.answers.get(index);
+    let grades = pair.grades.get(index);
+    Some(BuddyQuestionResultView {
+        number: index + 1,
+        prompt: question.prompt.clone(),
+        tag: question.tag.clone(),
+        choices: question.choices.clone(),
+        entries: pair
+            .players
+            .iter()
+            .map(|key| BuddyAnswerEntryView {
+                player: buddy_person(game, key),
+                answer: answers.and_then(|map| map.get(key)).map(buddy_answer_view),
+                grade: grades.and_then(|map| map.get(key)).copied(),
+            })
+            .collect(),
+    })
+}
+
+/// Ranked pair results. A winner needs a finished game and a non-zero top joint
+/// score; every pair tied at the top is a co-winner.
+pub(super) fn buddy_results_view(game: &Game) -> BuddyResultsView {
+    let finished = game.status == Status::Finished;
+    let max = game
+        .buddy
+        .pairs
+        .iter()
+        .map(buddy::joint_points)
+        .max()
+        .unwrap_or(0);
+    let mut pairs: Vec<BuddyPairResultView> = game
+        .buddy
+        .pairs
+        .iter()
+        .map(|pair| {
+            let points = buddy::pair_points(pair);
+            let joint = points.iter().sum();
+            BuddyPairResultView {
+                players: pair
+                    .players
+                    .iter()
+                    .map(|key| buddy_person(game, key))
+                    .collect(),
+                player_points_half: points,
+                joint_points_half: joint,
+                winner: finished && max > 0 && joint == max,
+                questions: (0..pair.questions.len())
+                    .filter_map(|index| buddy_question_result(game, pair, index))
+                    .collect(),
+            }
+        })
+        .collect();
+    pairs.sort_by(|a, b| {
+        let key = |pair: &BuddyPairResultView| {
+            pair.players
+                .iter()
+                .map(|player| player.id.clone())
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        b.joint_points_half
+            .cmp(&a.joint_points_half)
+            .then_with(|| key(a).cmp(&key(b)))
+    });
+    BuddyResultsView { pairs }
+}
+
+pub(super) fn build_buddy_player_view(game: &Game, player_key: &str) -> Option<BuddyPlayerView> {
+    if game.kind != GameKind::BuddyQuiz {
+        return None;
+    }
+    let started = game.started;
+    let finished = game.status == Status::Finished;
+    let pair_index = game
+        .buddy
+        .pairs
+        .iter()
+        .position(|pair| pair.players.iter().any(|key| key == player_key));
+    let pair = pair_index.and_then(|index| game.buddy.pairs.get(index));
+    let playing = pair_index.is_some() && game.buddy.current_pair == pair_index;
+
+    let phase = if !started {
+        BuddyPlayerPhase::Lobby
+    } else if finished {
+        BuddyPlayerPhase::Done
+    } else if playing {
+        BuddyPlayerPhase::Playing
+    } else {
+        BuddyPlayerPhase::Waiting
+    };
+
+    let me_id = game.players.get(player_key).map(|player| player.id.clone());
+    let mut candidates = Vec::new();
+    let mut selected = None;
+    let mut incoming = Vec::new();
+    let mut buddy = None;
+    let mut pair_phase = None;
+    let mut waiting_for = Vec::new();
+    let mut turn = None;
+
+    if !started {
+        candidates = game
+            .players
+            .iter()
+            .filter(|(key, _)| key.as_str() != player_key)
+            .map(|(key, player)| BuddyCandidateView {
+                id: player.id.clone(),
+                name: player.name.clone(),
+                selected_by_me: game.buddy.selections.get(player_key) == Some(&player.id),
+                picked_me: me_id
+                    .as_ref()
+                    .is_some_and(|me| game.buddy.selections.get(key) == Some(me)),
+            })
+            .collect();
+        candidates.sort_by(|a, b| a.id.cmp(&b.id));
+        selected = game
+            .buddy
+            .selections
+            .get(player_key)
+            .map(|id| buddy_person_by_id(game, id));
+        if let Some(me) = &me_id {
+            incoming = game
+                .players
+                .iter()
+                .filter(|(key, _)| {
+                    key.as_str() != player_key && game.buddy.selections.get(*key) == Some(me)
+                })
+                .map(|(key, _)| buddy_person(game, key))
+                .collect();
+        }
+        buddy = buddy::mutual_partner(game, player_key).map(|key| buddy_person(game, key));
+    } else {
+        if let Some(pair) = pair {
+            pair_phase = Some(pair.phase);
+            buddy = pair
+                .players
+                .iter()
+                .find(|key| key.as_str() != player_key)
+                .map(|key| buddy_person(game, key));
+        }
+        if !playing {
+            if let Some(active) = buddy::current_pair(game) {
+                waiting_for = active
+                    .players
+                    .iter()
+                    .map(|key| buddy_person(game, key))
+                    .collect();
+            }
+        }
+        if playing {
+            turn = pair.and_then(|pair| buddy_turn_view(game, pair, Some(player_key)));
+        }
+    }
+
+    Some(BuddyPlayerView {
+        phase,
+        config: buddy_config_view(&game.buddy.config),
+        candidates,
+        selected,
+        incoming,
+        buddy,
+        pair_phase,
+        waiting_for,
+        turn,
+        results: finished.then(|| buddy_results_view(game)),
+    })
+}
+
+pub(super) fn build_buddy_admin_view(game: &Game) -> Option<BuddyAdminView> {
+    if game.kind != GameKind::BuddyQuiz {
+        return None;
+    }
+    let started = game.started;
+    let finished = game.status == Status::Finished;
+    let active = buddy::current_pair(game);
+    let phase = if !started {
+        BuddyAdminPhase::Lobby
+    } else if finished {
+        BuddyAdminPhase::Done
+    } else if active.is_some() {
+        BuddyAdminPhase::Playing
+    } else {
+        BuddyAdminPhase::Idle
+    };
+    let turn = active.and_then(|pair| buddy_turn_view(game, pair, None));
+    let pairs = game
+        .buddy
+        .pairs
+        .iter()
+        .map(|pair| BuddyPairAdminView {
+            players: pair
+                .players
+                .iter()
+                .map(|key| buddy_person(game, key))
+                .collect(),
+            phase: pair.phase,
+            joint_points_half: buddy::joint_points(pair),
+            question_number: if pair.phase == BuddyPairPhase::Pending {
+                0
+            } else {
+                pair.current + 1
+            },
+            question_total: if pair.questions.is_empty() {
+                usize::from(game.buddy.config.question_count)
+            } else {
+                pair.questions.len()
+            },
+        })
+        .collect();
+    let selections = if started {
+        Vec::new()
+    } else {
+        game.buddy
+            .selections
+            .iter()
+            .map(|(key, target)| BuddySelectionView {
+                player: buddy_person(game, key),
+                target: Some(buddy_person_by_id(game, target)),
+                mutual: buddy::mutual_partner(game, key).is_some(),
+            })
+            .collect()
+    };
+    let mutual_pairs = if started {
+        game.buddy.pairs.len()
+    } else {
+        buddy::mutual_pairs(game).len()
+    };
+    let can_pick_pair = phase == BuddyAdminPhase::Idle
+        && game
+            .buddy
+            .pairs
+            .iter()
+            .any(|pair| pair.phase == BuddyPairPhase::Pending);
+    let can_advance = turn.as_ref().is_some_and(|turn| turn.both_graded);
+    Some(BuddyAdminView {
+        phase,
+        config: buddy_config_view(&game.buddy.config),
+        selections,
+        mutual_pairs,
+        pairs,
+        turn,
+        can_pick_pair,
+        can_advance,
+        results: finished.then(|| buddy_results_view(game)),
+    })
+}
+
 pub(super) fn player_name(game: &Game, player_id: &str) -> Option<String> {
     game.players
         .values()
@@ -584,6 +1108,7 @@ pub(super) fn build_player_state(
         winners: winners_view(game),
         kind: game.kind,
         trivia: build_trivia_player_view(game, player_key),
+        buddy: build_buddy_player_view(game, player_key),
         me: MeView {
             id: player.id.clone(),
             name: player.name.clone(),
@@ -634,7 +1159,11 @@ pub(super) fn past_game_view(archive: &GameArchive) -> PastGameView {
         ended_at: archive.archived_at,
         kind: archive.game.kind,
         called_count: archive.game.called.len(),
-        question_count: archive.game.trivia.questions.len(),
+        question_count: if archive.game.kind == GameKind::BuddyQuiz {
+            usize::from(archive.game.buddy.config.question_count)
+        } else {
+            archive.game.trivia.questions.len()
+        },
         players: player_views(&archive.game),
         claims: archive
             .game
@@ -645,6 +1174,8 @@ pub(super) fn past_game_view(archive: &GameArchive) -> PastGameView {
         winners: winners_view(&archive.game),
         trivia: (archive.game.kind == GameKind::Trivia)
             .then(|| trivia_summary_data(&archive.game, None)),
+        buddy: (archive.game.kind == GameKind::BuddyQuiz)
+            .then(|| buddy_results_view(&archive.game)),
     }
 }
 
@@ -667,6 +1198,20 @@ pub(super) fn game_summaries(state: &GameState) -> Vec<GameSummary> {
             } else {
                 0
             },
+            buddy_pairs_done: if game.kind == GameKind::BuddyQuiz {
+                game.buddy
+                    .pairs
+                    .iter()
+                    .filter(|pair| pair.phase == BuddyPairPhase::Done)
+                    .count()
+            } else {
+                0
+            },
+            buddy_pairs_total: if game.kind == GameKind::BuddyQuiz {
+                game.buddy.pairs.len()
+            } else {
+                0
+            },
             has_password: !game.password_hash.is_empty(),
         })
         .collect();
@@ -683,6 +1228,8 @@ pub(super) fn build_admin_state(
     selected: Option<&str>,
     trivia_categories: &[String],
     trivia_category_counts: &[trivia::CategoryCounts],
+    buddy_tags: &[BuddyTagCountView],
+    buddy_generic_count: usize,
 ) -> AdminState {
     let trivia_category_counts: Vec<TriviaCategoryCountView> = trivia_category_counts
         .iter()
@@ -723,6 +1270,7 @@ pub(super) fn build_admin_state(
                 last_call: game.called.last().map(CallView::from),
                 players: player_views(game),
                 trivia: build_trivia_admin_view(game),
+                buddy: build_buddy_admin_view(game),
             }),
             settings: SettingsView {
                 categories: game.categories.clone(),
@@ -737,6 +1285,8 @@ pub(super) fn build_admin_state(
             trivia_categories: trivia_categories.to_vec(),
             trivia_difficulties: TRIVIA_DIFFICULTIES.to_vec(),
             trivia_category_counts,
+            buddy_tags: buddy_tags.to_vec(),
+            buddy_generic_count,
         },
         None => AdminState {
             games,
@@ -752,6 +1302,8 @@ pub(super) fn build_admin_state(
             trivia_categories: trivia_categories.to_vec(),
             trivia_difficulties: TRIVIA_DIFFICULTIES.to_vec(),
             trivia_category_counts,
+            buddy_tags: buddy_tags.to_vec(),
+            buddy_generic_count,
         },
     }
 }
@@ -846,12 +1398,109 @@ mod tests {
         let claims = vec![
             timed_claim("C-slow", Category::Row1, 100, 5_000, ClaimStatus::Pending),
             timed_claim("C-fast", Category::Row1, 200, 1_000, ClaimStatus::Pending),
-            timed_claim("C-tie-later", Category::Row1, 300, 1_000, ClaimStatus::Pending),
+            timed_claim(
+                "C-tie-later",
+                Category::Row1,
+                300,
+                1_000,
+                ClaimStatus::Pending,
+            ),
             timed_claim("C-other", Category::Row2, 50, 500, ClaimStatus::Pending),
             timed_claim("C-won", Category::Row2, 25, 1, ClaimStatus::Winner),
         ];
         let fastest = fastest_claims(&claims);
         assert_eq!(fastest.get("row1").map(String::as_str), Some("C-fast"));
         assert_eq!(fastest.get("row2").map(String::as_str), Some("C-other"));
+    }
+
+    fn buddy_grade_sequence(half: u32) -> Vec<BuddyGrade> {
+        let mut remaining = half;
+        let mut grades = Vec::new();
+        while remaining >= 2 {
+            grades.push(BuddyGrade::Correct);
+            remaining -= 2;
+        }
+        if remaining == 1 {
+            grades.push(BuddyGrade::Partial);
+        }
+        grades
+    }
+
+    fn buddy_pair_game(scores: &[(u32, u32)], finished: bool) -> Game {
+        let mut game = Game::new(1, GameKind::BuddyQuiz, Categories::default());
+        game.started = true;
+        game.status = if finished {
+            Status::Finished
+        } else {
+            Status::Active
+        };
+        for (index, (left, right)) in scores.iter().copied().enumerate() {
+            let left_key = format!("a{index}");
+            let right_key = format!("b{index}");
+            for (offset, key) in [&left_key, &right_key].into_iter().enumerate() {
+                game.players.insert(
+                    key.clone(),
+                    Player {
+                        id: (10_001 + index * 2 + offset).to_string(),
+                        name: None,
+                        ip: "127.0.0.1".to_string(),
+                        created_at: 0,
+                        tickets: Vec::new(),
+                    },
+                );
+            }
+            let left_grades = buddy_grade_sequence(left);
+            let right_grades = buddy_grade_sequence(right);
+            let question_count = left_grades.len().max(right_grades.len());
+            let mut grades = Vec::with_capacity(question_count);
+            for question in 0..question_count {
+                let mut slot = BTreeMap::new();
+                slot.insert(
+                    left_key.clone(),
+                    left_grades
+                        .get(question)
+                        .copied()
+                        .unwrap_or(BuddyGrade::Wrong),
+                );
+                slot.insert(
+                    right_key.clone(),
+                    right_grades
+                        .get(question)
+                        .copied()
+                        .unwrap_or(BuddyGrade::Wrong),
+                );
+                grades.push(slot);
+            }
+            game.buddy.pairs.push(BuddyPair {
+                players: vec![left_key, right_key],
+                grades,
+                phase: BuddyPairPhase::Done,
+                ..BuddyPair::default()
+            });
+        }
+        game
+    }
+
+    #[test]
+    fn buddy_results_rank_pairs_and_flag_co_winners() {
+        let game = buddy_pair_game(&[(3, 1), (2, 2), (0, 0)], true);
+        let results = buddy_results_view(&game);
+        let joints: Vec<u32> = results
+            .pairs
+            .iter()
+            .map(|pair| pair.joint_points_half)
+            .collect();
+        assert_eq!(joints, vec![4, 4, 0]);
+        assert!(results.pairs[0].winner);
+        assert!(results.pairs[1].winner, "tied top pair is a co-winner");
+        assert!(!results.pairs[2].winner, "a zero score never wins");
+    }
+
+    #[test]
+    fn buddy_results_only_declare_winners_after_the_finish() {
+        let active = buddy_pair_game(&[(2, 2)], false);
+        assert!(!buddy_results_view(&active).pairs[0].winner);
+        let zero = buddy_pair_game(&[(0, 0)], true);
+        assert!(!buddy_results_view(&zero).pairs[0].winner);
     }
 }

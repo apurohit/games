@@ -1,0 +1,8 @@
+{
+  "questions": [
+    { "id": "bq-1", "prompt": "What is your buddy's favorite color?", "choices": ["Red", "Blue", "Green", "Yellow"] },
+    { "id": "bq-2", "prompt": "True or false: your buddy prefers tea over coffee.", "choices": ["True", "False"] },
+    { "id": "bq-3", "tag": "couple", "prompt": "Where did you and your buddy go on your first date?" },
+    { "id": "bq-4", "tag": "friends", "prompt": "What is your buddy's go-to karaoke song?" }
+  ]
+}

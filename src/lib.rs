@@ -5,6 +5,7 @@
 
 pub mod assets;
 pub mod auth;
+pub mod buddy;
 pub mod game;
 pub mod model;
 pub mod routes;
@@ -50,6 +51,7 @@ pub struct AppState {
     pub state: Mutex<State>,
     pub config: Config,
     pub bank: Mutex<trivia::QuestionBank>,
+    pub buddy_bank: Mutex<buddy::BuddyBank>,
     pub login_limiter: auth::LoginLimiter,
     pub writer: store::WriteQueue,
     pub events: tokio::sync::broadcast::Sender<()>,
@@ -60,6 +62,14 @@ impl AppState {
     /// The bank is swappable so an admin rebuild can replace it in place.
     pub fn bank(&self) -> MutexGuard<'_, trivia::QuestionBank> {
         self.bank
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Lock the buddy bank even if an earlier handler panicked while holding it.
+    /// Never hold this guard while acquiring the state lock.
+    pub fn buddy_bank(&self) -> MutexGuard<'_, buddy::BuddyBank> {
+        self.buddy_bank
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
     }

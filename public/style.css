@@ -598,6 +598,149 @@ dialog form {
   gap: 12px;
 }
 
+textarea {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card-soft);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 16px;
+  resize: vertical;
+}
+
+.buddy-actions {
+  margin-top: 12px;
+}
+
+.buddy-candidates {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.buddy-candidate {
+  justify-content: space-between;
+  text-align: left;
+  padding: 10px 14px;
+  background: var(--card-soft);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.buddy-candidate.selected {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.buddy-entry .badge {
+  margin-left: 6px;
+}
+
+.buddy-tag {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card-soft);
+  color: var(--muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.buddy-entries {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.buddy-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card-soft);
+}
+
+.buddy-entry .buddy-answer {
+  flex: 1;
+  min-width: 140px;
+}
+
+.buddy-grades {
+  display: flex;
+  gap: 6px;
+}
+
+.buddy-grade {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.buddy-grade.active {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.buddy-pairings {
+  margin: 12px 0;
+}
+
+.buddy-pair-list {
+  list-style: none;
+  padding-left: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.buddy-pair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.buddy-results {
+  display: grid;
+  gap: 8px;
+}
+
+.buddy-result {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card-soft);
+}
+
+.buddy-result summary {
+  cursor: pointer;
+}
+
+.buddy-result-points {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.buddy-result-question {
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.buddy-score {
+  margin-top: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 520px) {
   .wrap { padding: 14px 10px 40px; }
   .card { padding: 14px; border-radius: 12px; }
