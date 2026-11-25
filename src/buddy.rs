@@ -126,7 +126,7 @@ impl BuddyBank {
     /// A new game starts with only the untagged questions eligible, capped at
     /// the usual five so a large generic bank does not make every game long.
     pub fn initial_config(&self) -> BuddyConfig {
-        let question_count = self.eligible_count(&[]).clamp(1, 50) as u8;
+        let question_count = self.eligible_count(&[]).clamp(1, 5) as u8;
         BuddyConfig {
             question_count,
             tags: Vec::new(),
@@ -576,6 +576,15 @@ mod tests {
         let config = bank.initial_config();
         assert_eq!(config.question_count, 2);
         assert!(config.tags.is_empty());
+    }
+
+    #[test]
+    fn initial_config_caps_the_default_at_five() {
+        let many: Vec<String> = (0..10)
+            .map(|index| format!(r#"{{"id":"g{index}","prompt":"Q{index}?"}}"#))
+            .collect();
+        let bank = bank(&format!(r#"{{"questions":[{}]}}"#, many.join(",")));
+        assert_eq!(bank.initial_config().question_count, 5);
     }
 
     #[test]
