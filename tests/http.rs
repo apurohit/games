@@ -1538,6 +1538,15 @@ async fn player_login_with_sid(server: &Server, sid: &str, name: &str, password:
     cookie(&reply.headers, "games_player")
 }
 
+fn buddy_entry<'a>(turn: &'a Value, player_id: &str) -> &'a Value {
+    turn["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|entry| entry["player"]["id"].as_str() == Some(player_id))
+        .unwrap_or_else(|| panic!("no entry for {player_id} in {turn}"))
+}
+
 async fn buddy_player_state(server: &Server, sid: &str, player: &str) -> Reply {
     send(
         &server.app,
@@ -1712,7 +1721,8 @@ async fn buddy_quiz_pairs_answer_grade_and_finish() {
         .expect("partner entry");
     assert!(partner["answer"].is_null(), "{partner}");
 
-    // B answers: both answers become visible to both players.
+    // B answers: both answers are stored, but A's stays hidden from B (and B's
+    // from A) until both are graded.
     let reply = send(
         &server.app,
         request_with_sid(
@@ -1725,13 +1735,14 @@ async fn buddy_quiz_pairs_answer_grade_and_finish() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
-    assert_eq!(reply.json["buddy"]["turn"]["bothAnswered"], true);
-    for entry in reply.json["buddy"]["turn"]["entries"]
-        .as_array()
-        .expect("entries")
-    {
-        assert_eq!(entry["answer"]["choice"], 0);
-    }
+    let turn = &reply.json["buddy"]["turn"];
+    assert_eq!(turn["bothAnswered"], true);
+    assert_eq!(turn["bothGraded"], false);
+    assert_eq!(buddy_entry(turn, &b_id)["answer"]["choice"], 0);
+    assert!(
+        buddy_entry(turn, &a_id)["answer"].is_null(),
+        "partner answer is hidden until graded: {turn}"
+    );
 
     let reply = send(
         &server.app,
@@ -1744,7 +1755,32 @@ async fn buddy_quiz_pairs_answer_grade_and_finish() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
-    assert_eq!(reply.json["game"]["buddy"]["turn"]["bothGraded"], false);
+    let turn = &reply.json["game"]["buddy"]["turn"];
+    assert_eq!(turn["bothGraded"], false);
+    for entry in turn["entries"].as_array().expect("entries") {
+        assert_eq!(
+            entry["answer"]["choice"], 0,
+            "the admin still sees every answer: {entry}"
+        );
+    }
+
+    // One grade is not enough: each player still sees only their own answer.
+    for (sid, cookie, own, partner) in [
+        (SID_A, &a_cookie, &a_id, &b_id),
+        (SID_B, &b_cookie, &b_id, &a_id),
+    ] {
+        let state = buddy_player_state(&server, sid, cookie).await;
+        assert_eq!(state.status, StatusCode::OK, "{}", state.text);
+        let turn = &state.json["buddy"]["turn"];
+        assert_eq!(turn["bothAnswered"], true);
+        assert_eq!(turn["bothGraded"], false);
+        assert_eq!(buddy_entry(turn, own)["answer"]["choice"], 0);
+        assert!(
+            buddy_entry(turn, partner)["answer"].is_null(),
+            "partner answer stays hidden after one grade: {turn}"
+        );
+        assert!(buddy_entry(turn, partner)["grade"].is_null());
+    }
 
     let reply = send(
         &server.app,
@@ -1757,8 +1793,24 @@ async fn buddy_quiz_pairs_answer_grade_and_finish() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
-    assert_eq!(reply.json["game"]["buddy"]["turn"]["bothGraded"], true);
-    assert_eq!(reply.json["game"]["buddy"]["turn"]["jointPointsHalf"], 4);
+    let turn = &reply.json["game"]["buddy"]["turn"];
+    assert_eq!(turn["bothGraded"], true);
+    assert_eq!(turn["jointPointsHalf"], 4);
+
+    // Both graded: each player now sees both answers and both grades.
+    for (sid, cookie) in [(SID_A, &a_cookie), (SID_B, &b_cookie)] {
+        let state = buddy_player_state(&server, sid, cookie).await;
+        assert_eq!(state.status, StatusCode::OK, "{}", state.text);
+        let turn = &state.json["buddy"]["turn"];
+        assert_eq!(turn["bothGraded"], true);
+        for entry in turn["entries"].as_array().expect("entries") {
+            assert_eq!(
+                entry["answer"]["choice"], 0,
+                "answers reveal once both are graded: {entry}"
+            );
+            assert_eq!(entry["grade"], "correct");
+        }
+    }
 
     let reply = send(
         &server.app,

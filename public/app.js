@@ -515,7 +515,15 @@
 
     setHtml($('buddy-answers'), `<div class="buddy-entries">${turn.entries.map((entry) => {
       const grade = entry.grade ? `<span class="badge">${esc(gradeLabel(entry.grade))}</span>` : '';
-      return `<div class="buddy-entry">${buddyLabel(entry.player)}<span class="buddy-answer">${buddyAnswerLabel(turn.choices, entry.answer)}</span>${grade}</div>`;
+      let answer;
+      if (entry.answer) {
+        answer = buddyAnswerLabel(turn.choices, entry.answer);
+      } else if (entry.player.id !== state.me.id && turn.bothAnswered && !turn.bothGraded) {
+        answer = '<span class="muted">Hidden until graded</span>';
+      } else {
+        answer = '<span class="muted">No answer yet</span>';
+      }
+      return `<div class="buddy-entry">${buddyLabel(entry.player)}<span class="buddy-answer">${answer}</span>${grade}</div>`;
     }).join('')}</div>`);
 
     if (turn.bothGraded) {

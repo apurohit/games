@@ -688,8 +688,9 @@ fn buddy_answer_view(answer: &BuddyAnswer) -> BuddyAnswerView {
 }
 
 /// The active question for a pair. `viewer` is the player asking: their own
-/// answer is always visible, the partner's only once both answered, and grades
-/// only once both are graded. `None` builds the unmasked admin view.
+/// answer is always visible, the partner's only once both players' answers are
+/// graded, and grades only once both are graded too. `None` builds the unmasked
+/// admin view.
 pub(super) fn buddy_turn_view(
     game: &Game,
     pair: &BuddyPair,
@@ -714,7 +715,7 @@ pub(super) fn buddy_turn_view(
         .players
         .iter()
         .map(|key| {
-            let answer_visible = viewer.is_none_or(|me| key == me || both_answered);
+            let answer_visible = viewer.is_none_or(|me| key == me || both_graded);
             let grade_visible = viewer.is_none() || both_graded;
             BuddyAnswerEntryView {
                 player: buddy_person(game, key),
@@ -1494,6 +1495,102 @@ mod tests {
         assert!(results.pairs[0].winner);
         assert!(results.pairs[1].winner, "tied top pair is a co-winner");
         assert!(!results.pairs[2].winner, "a zero score never wins");
+    }
+
+    fn buddy_choice(turn: &BuddyTurnView, player_id: &str) -> Option<u8> {
+        turn.entries
+            .iter()
+            .find(|entry| entry.player.id == player_id)
+            .expect("entry")
+            .answer
+            .as_ref()
+            .and_then(|answer| answer.choice)
+    }
+
+    fn buddy_grade(turn: &BuddyTurnView, player_id: &str) -> Option<BuddyGrade> {
+        turn.entries
+            .iter()
+            .find(|entry| entry.player.id == player_id)
+            .expect("entry")
+            .grade
+    }
+
+    #[test]
+    fn buddy_turn_view_hides_partner_answer_until_both_graded() {
+        let mut game = Game::new(1, GameKind::BuddyQuiz, Categories::default());
+        game.started = true;
+        game.status = Status::Active;
+        for (key, id) in [("a", "10001"), ("b", "10002")] {
+            game.players.insert(
+                key.to_string(),
+                Player {
+                    id: id.to_string(),
+                    name: None,
+                    ip: "127.0.0.1".to_string(),
+                    created_at: 0,
+                    tickets: Vec::new(),
+                },
+            );
+        }
+        let mut answers = BTreeMap::new();
+        answers.insert(
+            "a".to_string(),
+            BuddyAnswer {
+                choice: Some(0),
+                text: None,
+                at: 1,
+            },
+        );
+        answers.insert(
+            "b".to_string(),
+            BuddyAnswer {
+                choice: Some(1),
+                text: None,
+                at: 2,
+            },
+        );
+        game.buddy.pairs.push(BuddyPair {
+            players: vec!["a".into(), "b".into()],
+            questions: vec![crate::model::BuddyQuestion {
+                id: "q1".into(),
+                prompt: "Q?".into(),
+                tag: None,
+                choices: vec!["x".into(), "y".into()],
+            }],
+            current: 0,
+            phase: BuddyPairPhase::Answering,
+            answers: vec![answers],
+            grades: vec![BTreeMap::new()],
+            ..BuddyPair::default()
+        });
+        game.buddy.current_pair = Some(0);
+
+        fn view(game: &Game, viewer: Option<&str>) -> BuddyTurnView {
+            buddy_turn_view(game, &game.buddy.pairs[0], viewer).expect("answering turn")
+        }
+
+        let turn = view(&game, Some("a"));
+        assert!(turn.both_answered);
+        assert!(!turn.both_graded);
+        assert_eq!(buddy_choice(&turn, "10001"), Some(0));
+        assert_eq!(buddy_choice(&turn, "10002"), None);
+        assert_eq!(buddy_grade(&turn, "10002"), None);
+
+        let admin = view(&game, None);
+        assert_eq!(buddy_choice(&admin, "10002"), Some(1));
+
+        game.buddy.pairs[0].grades[0].insert("a".to_string(), BuddyGrade::Correct);
+        let turn = view(&game, Some("a"));
+        assert!(!turn.both_graded);
+        assert_eq!(buddy_choice(&turn, "10002"), None);
+        assert_eq!(buddy_grade(&turn, "10002"), None);
+
+        game.buddy.pairs[0].grades[0].insert("b".to_string(), BuddyGrade::Partial);
+        let turn = view(&game, Some("a"));
+        assert!(turn.both_graded);
+        assert_eq!(buddy_choice(&turn, "10001"), Some(0));
+        assert_eq!(buddy_choice(&turn, "10002"), Some(1));
+        assert_eq!(buddy_grade(&turn, "10002"), Some(BuddyGrade::Partial));
     }
 
     #[test]
