@@ -1687,10 +1687,11 @@ async fn buddy_quiz_pairs_answer_grade_and_finish() {
     assert_eq!(reply.json["game"]["buddy"]["phase"], "playing");
     let turn = &reply.json["game"]["buddy"]["turn"];
     assert_eq!(turn["entries"].as_array().expect("entries").len(), 2);
-    let first_prompt = turn["prompt"].as_str().expect("prompt").to_string();
+    let mut prompts = vec![turn["prompt"].as_str().expect("prompt").to_string()];
     assert!(
-        first_prompt == "Generic question?" || first_prompt == "Couple question?",
-        "unexpected prompt {first_prompt}"
+        prompts[0] == "Generic question?" || prompts[0] == "Couple question?",
+        "unexpected prompt {}",
+        prompts[0]
     );
 
     // A answers first: A sees their own answer but not B's.
@@ -1824,6 +1825,12 @@ async fn buddy_quiz_pairs_answer_grade_and_finish() {
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
     assert_eq!(reply.json["game"]["buddy"]["turn"]["number"], 2);
+    prompts.push(
+        reply.json["game"]["buddy"]["turn"]["prompt"]
+            .as_str()
+            .expect("second prompt")
+            .to_string(),
+    );
 
     for (sid, player) in [(SID_A, &a_cookie), (SID_B, &b_cookie)] {
         let reply = send(
@@ -1871,12 +1878,20 @@ async fn buddy_quiz_pairs_answer_grade_and_finish() {
     assert_eq!(pairs.len(), 1);
     assert_eq!(pairs[0]["winner"], true);
     assert_eq!(pairs[0]["jointPointsHalf"], 8);
-    let mut prompts: Vec<String> = pairs[0]["questions"]
+    assert!(
+        pairs[0].get("questions").is_none(),
+        "the breakdown is gone from the payload"
+    );
+
+    let individuals = results["individuals"]
         .as_array()
-        .expect("result questions")
-        .iter()
-        .map(|question| question["prompt"].as_str().expect("prompt").to_string())
-        .collect();
+        .expect("result individuals");
+    assert_eq!(individuals.len(), 2);
+    for entry in individuals {
+        assert_eq!(entry["pointsHalf"], 4);
+        assert_eq!(entry["winner"], true);
+    }
+
     prompts.sort();
     assert_eq!(
         prompts,
@@ -1901,6 +1916,13 @@ async fn buddy_quiz_pairs_answer_grade_and_finish() {
         .expect("archived buddy game");
     assert!(!archived["buddy"].is_null(), "{archived}");
     assert_eq!(archived["buddy"]["pairs"][0]["jointPointsHalf"], 8);
+    assert_eq!(
+        archived["buddy"]["individuals"]
+            .as_array()
+            .expect("archived individuals")
+            .len(),
+        2
+    );
 }
 
 #[tokio::test]
