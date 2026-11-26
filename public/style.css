@@ -710,30 +710,52 @@ textarea {
   border-bottom: 1px solid var(--border);
 }
 
-.buddy-results {
+.buddy-leaderboards {
   display: grid;
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
 }
 
-.buddy-result {
+.buddy-leaderboard h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.buddy-leaderboard-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.buddy-leaderboard-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--card-soft);
 }
 
-.buddy-result summary {
-  cursor: pointer;
+.buddy-rank {
+  min-width: 1.5em;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.buddy-leaderboard-name {
+  flex: 1;
+  min-width: 0;
 }
 
 .buddy-result-points {
   color: var(--accent);
   font-weight: 700;
-}
-
-.buddy-result-question {
-  font-weight: 600;
-  margin-bottom: 2px;
 }
 
 .buddy-score {
@@ -749,4 +771,5 @@ textarea {
   .board-number { min-height: 30px; font-size: 12px; }
   .topbar { gap: 8px 12px; padding: 10px 12px; }
   .player-name { font-size: 24px; }
+  .buddy-leaderboards { grid-template-columns: 1fr; }
 }

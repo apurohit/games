@@ -413,29 +413,32 @@
     if (!results || !results.pairs || !results.pairs.length) {
       return '<p class="muted">No pairs played.</p>';
     }
-    return results.pairs.map((pair, index) => {
-      const names = pair.players.map(buddyLabel).join(' &amp; ');
-      const points = pair.players
-        .map((player, seat) => `${buddyLabel(player)} ${halfPoints(pair.playerPointsHalf[seat])}`)
-        .join(' · ');
-      const winner = pair.winner ? ' <span class="badge">Winner</span>' : '';
-      const questions = pair.questions.length
-        ? `<ol>${pair.questions.map((question) => {
-          const tag = question.tag ? ` <span class="buddy-tag">${esc(question.tag)}</span>` : '';
-          const entries = question.entries.map((entry) => (
-            `<li>${buddyLabel(entry.player)} — ${entry.answer
-              ? buddyAnswerLabel(question.choices, entry.answer)
-              : '<span class="muted">No answer</span>'} ${entry.grade ? `<span class="badge">${esc(gradeLabel(entry.grade))}</span>` : ''}</li>`
-          )).join('');
-          return `<li><div class="buddy-result-question">Q${question.number}. ${esc(question.prompt)}${tag}</div><ul>${entries}</ul></li>`;
-        }).join('')}</ol>`
-        : '<p class="muted">No questions were asked.</p>';
-      return `<details class="buddy-result" ${pair.winner ? 'open' : ''}>
-        <summary><strong>${index + 1}.</strong> ${names} <span class="buddy-result-points">${halfPoints(pair.jointPointsHalf)} pts</span>${winner}</summary>
-        <div class="muted">${points}</div>
-        ${questions}
-      </details>`;
-    }).join('');
+    const teamRows = results.pairs.map((pair, index) => (
+      `<li class="buddy-leaderboard-row">
+        <span class="buddy-rank">${index + 1}</span>
+        <span class="buddy-leaderboard-name">${pair.players.map(buddyLabel).join(' &amp; ')}</span>
+        <span class="buddy-result-points">${halfPoints(pair.jointPointsHalf)} pts</span>
+        ${pair.winner ? '<span class="badge">Winner</span>' : ''}
+      </li>`
+    )).join('');
+    const individualRows = (results.individuals || []).map((entry, index) => (
+      `<li class="buddy-leaderboard-row">
+        <span class="buddy-rank">${index + 1}</span>
+        <span class="buddy-leaderboard-name">${buddyLabel(entry.player)}</span>
+        <span class="buddy-result-points">${halfPoints(entry.pointsHalf)} pts</span>
+        ${entry.winner ? '<span class="badge">Winner</span>' : ''}
+      </li>`
+    )).join('');
+    return `<div class="buddy-leaderboards">
+      <section class="buddy-leaderboard">
+        <h3>Buddy scores</h3>
+        <ol class="buddy-leaderboard-list">${teamRows}</ol>
+      </section>
+      <section class="buddy-leaderboard">
+        <h3>Individual scores</h3>
+        <ol class="buddy-leaderboard-list">${individualRows}</ol>
+      </section>
+    </div>`;
   }
 
   function renderBuddyLobby(buddy) {
