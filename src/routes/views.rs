@@ -264,28 +264,25 @@ pub(super) struct BuddyTurnView {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct BuddyQuestionResultView {
-    number: usize,
-    prompt: String,
-    tag: Option<String>,
-    choices: Vec<String>,
-    entries: Vec<BuddyAnswerEntryView>,
+pub(super) struct BuddyPairResultView {
+    players: Vec<BuddyPersonView>,
+    joint_points_half: u32,
+    winner: bool,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct BuddyPairResultView {
-    players: Vec<BuddyPersonView>,
-    player_points_half: Vec<u32>,
-    joint_points_half: u32,
+pub(super) struct BuddyIndividualResultView {
+    player: BuddyPersonView,
+    points_half: u32,
     winner: bool,
-    questions: Vec<BuddyQuestionResultView>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BuddyResultsView {
     pairs: Vec<BuddyPairResultView>,
+    individuals: Vec<BuddyIndividualResultView>,
 }
 
 #[derive(Serialize)]
@@ -747,36 +744,11 @@ pub(super) fn buddy_turn_view(
     })
 }
 
-fn buddy_question_result(
-    game: &Game,
-    pair: &BuddyPair,
-    index: usize,
-) -> Option<BuddyQuestionResultView> {
-    let question = pair.questions.get(index)?;
-    let answers = pair.answers.get(index);
-    let grades = pair.grades.get(index);
-    Some(BuddyQuestionResultView {
-        number: index + 1,
-        prompt: question.prompt.clone(),
-        tag: question.tag.clone(),
-        choices: question.choices.clone(),
-        entries: pair
-            .players
-            .iter()
-            .map(|key| BuddyAnswerEntryView {
-                player: buddy_person(game, key),
-                answer: answers.and_then(|map| map.get(key)).map(buddy_answer_view),
-                grade: grades.and_then(|map| map.get(key)).copied(),
-            })
-            .collect(),
-    })
-}
-
-/// Ranked pair results. A winner needs a finished game and a non-zero top joint
-/// score; every pair tied at the top is a co-winner.
+/// Ranked pair and individual results. A winner needs a finished game and a
+/// non-zero top score; every entry tied at the top is a co-winner.
 pub(super) fn buddy_results_view(game: &Game) -> BuddyResultsView {
     let finished = game.status == Status::Finished;
-    let max = game
+    let max_joint = game
         .buddy
         .pairs
         .iter()
@@ -788,20 +760,15 @@ pub(super) fn buddy_results_view(game: &Game) -> BuddyResultsView {
         .pairs
         .iter()
         .map(|pair| {
-            let points = buddy::pair_points(pair);
-            let joint = points.iter().sum();
+            let joint = buddy::joint_points(pair);
             BuddyPairResultView {
                 players: pair
                     .players
                     .iter()
                     .map(|key| buddy_person(game, key))
                     .collect(),
-                player_points_half: points,
                 joint_points_half: joint,
-                winner: finished && max > 0 && joint == max,
-                questions: (0..pair.questions.len())
-                    .filter_map(|index| buddy_question_result(game, pair, index))
-                    .collect(),
+                winner: finished && max_joint > 0 && joint == max_joint,
             }
         })
         .collect();
@@ -817,7 +784,37 @@ pub(super) fn buddy_results_view(game: &Game) -> BuddyResultsView {
             .cmp(&a.joint_points_half)
             .then_with(|| key(a).cmp(&key(b)))
     });
-    BuddyResultsView { pairs }
+
+    let mut individuals: Vec<BuddyIndividualResultView> = game
+        .buddy
+        .pairs
+        .iter()
+        .flat_map(|pair| {
+            pair.players
+                .iter()
+                .zip(buddy::pair_points(pair))
+                .map(|(key, points_half)| BuddyIndividualResultView {
+                    player: buddy_person(game, key),
+                    points_half,
+                    winner: false,
+                })
+        })
+        .collect();
+    let max_individual = individuals
+        .iter()
+        .map(|entry| entry.points_half)
+        .max()
+        .unwrap_or(0);
+    for entry in &mut individuals {
+        entry.winner = finished && max_individual > 0 && entry.points_half == max_individual;
+    }
+    individuals.sort_by(|a, b| {
+        b.points_half
+            .cmp(&a.points_half)
+            .then_with(|| a.player.id.cmp(&b.player.id))
+    });
+
+    BuddyResultsView { pairs, individuals }
 }
 
 pub(super) fn build_buddy_player_view(game: &Game, player_key: &str) -> Option<BuddyPlayerView> {
@@ -1495,6 +1492,32 @@ mod tests {
         assert!(results.pairs[0].winner);
         assert!(results.pairs[1].winner, "tied top pair is a co-winner");
         assert!(!results.pairs[2].winner, "a zero score never wins");
+
+        let points: Vec<u32> = results
+            .individuals
+            .iter()
+            .map(|entry| entry.points_half)
+            .collect();
+        assert_eq!(points, vec![3, 2, 2, 1, 0, 0]);
+        let ids: Vec<&str> = results
+            .individuals
+            .iter()
+            .map(|entry| entry.player.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["10001", "10003", "10004", "10002", "10005", "10006"],
+            "ties break by player id"
+        );
+        assert!(results.individuals[0].winner);
+        assert_eq!(
+            results
+                .individuals
+                .iter()
+                .filter(|entry| entry.winner)
+                .count(),
+            1
+        );
     }
 
     fn buddy_choice(turn: &BuddyTurnView, player_id: &str) -> Option<u8> {
@@ -1596,8 +1619,13 @@ mod tests {
     #[test]
     fn buddy_results_only_declare_winners_after_the_finish() {
         let active = buddy_pair_game(&[(2, 2)], false);
-        assert!(!buddy_results_view(&active).pairs[0].winner);
+        let active_results = buddy_results_view(&active);
+        assert!(!active_results.pairs[0].winner);
+        assert!(active_results.individuals.iter().all(|entry| !entry.winner));
+
         let zero = buddy_pair_game(&[(0, 0)], true);
-        assert!(!buddy_results_view(&zero).pairs[0].winner);
+        let zero_results = buddy_results_view(&zero);
+        assert!(!zero_results.pairs[0].winner);
+        assert!(zero_results.individuals.iter().all(|entry| !entry.winner));
     }
 }
