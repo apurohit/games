@@ -13,7 +13,7 @@ docker compose up --build -d
 - Players: <http://localhost:3000>
 - Admin: <http://localhost:3000/admin>
 
-Game state is written to `/data/state.json` under `GAMES_DATA_DIR`, which defaults to the Docker-managed `games-data` volume, so restarts resume the open games. Finished and closed games are archived under `/data/games/` and listed under **Past games** in the admin UI. Game numbers are an odometer: at startup every archived game is numbered `1..N` in the order it was played (its start time, else the archive's generation time, else the file's modification time) and the next game continues above the highest number, so numbering survives a lost `state.json`. A game is finished once every enabled prize category has a confirmed winner; call next is then blocked until the game is closed.
+Game state is written to `/data/state.json` under `GAMES_DATA_DIR`, which defaults to the Docker-managed `games-data` volume, so restarts resume the open games. Finished and closed games are archived under `/data/games/` and listed under **Past games** in the admin UI. Game numbers are an odometer: at startup every archived game is numbered `1..N` in the order it was played (its start time, else the archive's generation time, else the file's modification time) and the next game continues above the highest number, so numbering survives a lost `state.json`. A Bingo game is finished once every enabled prize category has a confirmed winner; calling the next number is then blocked until the game is closed.
 
 Set `GAMES_DATA_DIR` to a host path (for example `./data`) to use a bind mount instead; that directory must be writable by uid 1000 (the container's `app` user) and created before the first start. `docker-compose.yml` reads these compose-only variables from `.env`:
 
@@ -42,6 +42,8 @@ An existing deployment must set `GAMES_DATA_DIR` to its old host path before upg
 | `TRIVIA_DAY_OFFSET_MINUTES` | `0` | Minutes to shift the daily trivia no-repeat boundary from UTC. Set `-480` for UTC-08:00 (Pacific midnight), `330` for IST. |
 | `RUST_LOG` | `info` | Console log filter, e.g. `debug`, `info,games=debug`, or `warn`. Logs are written to stdout only. |
 
+The player and admin login endpoints each allow 10 attempts per client address in a five-minute window; over budget they answer `429` with `Retry-After`, and a successful login clears that endpoint's count. Login request bodies are capped at 4 KiB, and failed logins are delayed slightly to slow password guessing.
+
 ### Prize categories
 
 `CATEGORIES` lists the enabled prizes as comma-separated keys; anything not listed is disabled. If unset, the defaults below apply.
@@ -61,7 +63,7 @@ For example, the default set:
 CATEGORIES=row1,row2,row3,row4,row5,col1,col2,col3,col4,col5,fullhouse
 ```
 
-The admin page can toggle categories for a game while it is still in the lobby; they are locked once it has begun. Those choices are saved with the game. A `CATEGORIES` value in the environment only supplies the default set for newly created games; it never changes games that already exist.
+The admin page can toggle categories for a game while it is still in the lobby, with **Select all** and **Deselect all** shortcuts; they are locked once it has begun. Those choices are saved with the game. A `CATEGORIES` value in the environment only supplies the default set for newly created games; it never changes games that already exist.
 
 ## Production deployment
 
@@ -90,14 +92,16 @@ Keep the games service's port reachable only from Caddy. `TRUST_PROXY=true` make
 - Numbers are drawn from 1-75. Columns are B (1-15), I (16-30), N (31-45), G (46-60), O (61-75). The center square is FREE.
 - Prizes: each row, each column, both diagonals, Full House, and Quick 5 / Jaldi 5 (any five marked). The enabled set is configurable (see above). Each enabled prize has one winner, and the game finishes when all are won.
 - Players daub called numbers on their own ticket and claim a prize. The admin sees claims live and the pending claim with the fastest response time for each prize is marked **Fastest**; the admin still confirms the winner. Each claim records its response time: the delay between the call that completed that player's winning pattern and the claim, shown in tenths of a second (for example `2.3s`).
+- A **Hint** button highlights the called-but-undabbed squares on the player's tickets for five seconds; it is disabled until the game starts.
+- The admin's call history lists the newest call first. Claims needing an action come first, newest first, followed by resolved claims, also newest first.
 - The admin and player pages receive changes over a server-sent event stream, with two-second polling as a fallback.
 - Admin undo removes the last called number and any daubs of it; winners that no longer qualify are revoked. Clearing a winner lets the admin pick again.
-- Players can enter an optional display name at login; the admin sees it next to the 5-digit player ID in claims and winners. The name is a label only, not an authentication identity.
+- Players can enter an optional display name (up to 24 characters, control characters stripped) at login; the admin sees it next to the 5-digit player ID in claims and winners. The name is a label only, not an authentication identity.
 - Tickets are tied to the browser session cookie plus the client IP. Clearing cookies or using a different browser creates a new player with new tickets.
 
 ## Past games
 
-Every game has a unique ID (`G-<started-at-ms>-<suffix>`). When a game finishes, or when the admin closes a started game, a snapshot is written to `<DATA_DIR>/games/<game-id>.json` containing the enabled categories, called numbers, players, claims and winners. Admin → **Past games** lists the archives newest first with the winners, players and game times.
+Every game has a unique ID (`G-<started-at-ms>-<suffix>`). When a game finishes, or when the admin closes a started game, a snapshot of the whole game is written to `<DATA_DIR>/games/<game-id>.json`: Bingo categories, calls, claims and winners; Trivia questions and scores; or Buddy pairs, answers and grades, along with the players. Admin → **Past games** lists the archives newest first with each game's winners and leaderboards, players and times.
 
 Archives are plain JSON, so they can be backed up or kept alongside `state.json`; they never contain game password hashes. The admin link is at `/admin/past-games`.
 
@@ -105,7 +109,7 @@ Archives are plain JSON, so they can be backed up or kept alongside `state.json`
 
 The admin can create a **Trivia** game from the **Games** panel. Trivia games use the same per-game password and lobby flow as bingo, then show the configured categories and difficulties instead of prize categories.
 
-Before starting, choose the categories, difficulties (`easy`, `medium`, `hard`), question count (1-50), whether questions are timed, and the timer length (3-120 seconds). Timed questions are off by default; the timer only auto-reveals the answer, while response elapsed time is recorded and shown in the results either way, to a tenth of a second (for example `2.3s`). Each player answers each question once; the admin reveals the answer and advances. Scores are the count of correct answers, and each question also records the fastest correct answer. The game finishes after the last question and is archived under **Past games** with its scores and per-question results.
+Before starting, choose the categories, difficulties (`easy`, `medium`, `hard`), question count (1-50), whether questions are timed, and the timer length (3-120 seconds); **Select all** and **Deselect all** toggle every category, and each category shows how many matching questions remain on the current trivia day. Timed questions are off by default; the timer only auto-reveals the answer, while response elapsed time is recorded and shown in the results either way, to a tenth of a second (for example `2.3s`). Each player answers each question once; the admin reveals the answer and advances. Scores are the count of correct answers, and each question also records the fastest correct answer. The game finishes after the last question and is archived under **Past games** with its scores and the quickest correct answer for each question.
 
 By default the app uses the bundled question bank in `public/trivia-questions.json`. To use custom questions, write `<DATA_DIR>/trivia.json` with the same shape:
 
@@ -140,7 +144,7 @@ Questions already asked on the same trivia day are skipped until the fresh pool 
 
 The admin can create a **Buddy Quiz** game from the **Games** panel. Players join with the game password, then each picks a buddy from the logged-in players. A pair exists only when both players pick each other; everyone else sits out. Pairing locks when the game starts.
 
-Before starting, choose the question count per pair (1-50) and any question tags to include. The admin then picks the next pair at random; the two players answer one question at a time, and the admin grades each answer as **Wrong** (0 points), **Partial** (½ point) or **Correct** (1 point). A player always sees their own answer, but the partner's answer stays hidden until the admin has graded both of them; the admin console and the finished-game results show every answer. A pair's joint score is the sum of both players' points, and the pair with the highest joint score wins; tied top pairs are co-winners. Each pair gets a fresh random draw, so different pairs may see some of the same questions. The game finishes when every pair has played and is archived under **Past games** with the ranked pairs and per-question answers and grades.
+Before starting, choose the question count per pair (1-50) and any question tags to include. The admin then picks the next pair at random; the two players answer one question at a time, and the admin grades each answer as **Wrong** (0 points), **Partial** (½ point) or **Correct** (1 point). A player always sees their own answer, but the partner's answer stays hidden until the admin has graded both of them; the admin console and the finished-game results show every answer. A pair's joint score is the sum of both players' points. Each pair gets a fresh random draw, so different pairs may see some of the same questions. The game finishes when every pair has played and is archived under **Past games**. Results show two ranked, highest-first lists — **Buddy scores** (each pair's joint points) and **Individual scores** (each player's own points) — on the player screen, the admin console and **Past games**; the archive keeps every answer and grade. Once the game is finished, every pair and every player tied at the top with a non-zero score is marked **Winner**, so ties produce co-winners.
 
 By default the app uses the bundled bank in `public/buddy-questions.json`. To use custom questions, write `<DATA_DIR>/buddy.json` with the same shape:
 
