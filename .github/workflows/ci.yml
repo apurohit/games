@@ -41,6 +41,6 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v2.1.0
+      - uses: rustsec/audit-check@v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}

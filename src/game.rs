@@ -746,19 +746,18 @@ mod tests {
     #[test]
     fn ticket_columns_are_sorted_and_in_range() {
         let ticket = generate_ticket();
-        for c in 0..5 {
+        for (c, previous) in [0u8; 5].iter_mut().enumerate() {
             let lo = (c * 15 + 1) as u8;
             let hi = lo + 14;
-            let mut previous = 0;
-            for r in 0..5 {
+            for (r, row) in ticket.grid.iter().enumerate() {
                 if r == 2 && c == 2 {
-                    assert!(ticket.grid[r][c].is_none());
+                    assert!(row[c].is_none());
                     continue;
                 }
-                let n = ticket.grid[r][c].expect("number");
+                let n = row[c].expect("number");
                 assert!(n >= lo && n <= hi, "column {c} value {n} out of range");
-                assert!(n > previous, "column {c} not sorted");
-                previous = n;
+                assert!(n > *previous, "column {c} not sorted");
+                *previous = n;
             }
         }
     }
